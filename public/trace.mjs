@@ -25,7 +25,7 @@ export function draw(canvas,plan,time,history,running){
   const color=name=>colors.getPropertyValue('--'+name).trim();
   const muted=color('muted'),ink=color('ink'),gold=color('gold'),teal=color('teal');
   const compact=width<540;
-  const left=compact?40:58,right=width-9;
+  const left=compact?(plan.scale?54:44):64,right=width-9;
   const now=left+(right-left)*.455;
   const seconds=plan.scale?(compact?4.5:7.4):compact?3.2:5.3;
   const px=(right-left)/seconds;

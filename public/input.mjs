@@ -19,7 +19,11 @@ export async function microphone(md,requested,active,own=()=>{}){
   const open=id=>md.getUserMedia({audio:id?{...micOptions,deviceId:{exact:id}}:micOptions,video:false});
   function check(){if(!active())throw new DOMException('Stopped','AbortError')}
   try {
-    stream=await open(requested);
+    // Already-authorized browsers can expose the phone input before capture.
+    // Avoid opening the Bluetooth microphone even momentarily when possible.
+    const known=requested?null:chooseInput(await md.enumerateDevices().catch(()=>[]));
+    check();
+    stream=await open(requested||known?.deviceId);
     check();own(stream);
     const devices=(await md.enumerateDevices()).filter(d=>d.kind==='audioinput'&&d.deviceId);
     check();

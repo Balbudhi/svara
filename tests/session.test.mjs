@@ -10,7 +10,8 @@ function audio(id,label){
 const inputs=[{deviceId:'air',label:'AirPods',kind:'audioinput'},{deviceId:'local',label:'iPhone Microphone',kind:'audioinput'}];
 test('permission reveals phone input, default headset released and requested input checked',async()=>{
   const first=audio('air','AirPods'),next=audio('local','iPhone Microphone');
-  const md={enumerateDevices:async()=>inputs,getUserMedia:async options=>options.audio.deviceId?.exact==='local'?next:first};
+  let unlocked=false;
+  const md={enumerateDevices:async()=>unlocked?inputs:[],getUserMedia:async options=>{unlocked=true;return options.audio.deviceId?.exact==='local'?next:first}};
   const result=await microphone(md,'',()=>true);
   assert.equal(result.stream,next);assert.ok(first.ended);assert.ok(result.confirmed);
   dispose(result.stream);assert.ok(next.ended);
@@ -37,7 +38,8 @@ test('a long session retains only visible samples, holes and octaves break the m
 test('Stop releases the stream even when device enumeration hangs',async()=>{
   let resolve,held,active=true;
   const a=audio('local','iPhone Microphone');
-  const md={getUserMedia:async()=>a,enumerateDevices:()=>new Promise(r=>resolve=r)};
+  let unlocked=false;
+  const md={getUserMedia:async()=>{unlocked=true;return a},enumerateDevices:()=>unlocked?new Promise(r=>resolve=r):Promise.resolve([])};
   const promise=microphone(md,'',()=>active,s=>held=s);
   await new Promise(r=>setImmediate(r));
   active=false;dispose(held);
@@ -65,4 +67,11 @@ test('a recovered or stale interruption never stops the new session',async()=>{
   await tick();assert.equal(stops,0);
   ctx.state='interrupted';ctx.onstatechange();await tick();assert.equal(stops,1);
   valid=false;track.onended();assert.equal(stops,1);
+});
+test('when labels are already visible, never open a headset before the built-in mic',async()=>{
+ const requests=[];
+ const local=audio('local','iPhone Microphone');
+ const md={enumerateDevices:async()=>inputs,getUserMedia:async opts=>{requests.push(opts.audio.deviceId?.exact);return local}};
+ const result=await microphone(md,'',()=>true);
+ assert.deepEqual(requests,['local']);assert.ok(result.confirmed);dispose(result.stream);
 });
