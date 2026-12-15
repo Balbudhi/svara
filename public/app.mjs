@@ -1,0 +1,185 @@
+import {render,plan,cents,syllables,rate} from './music.mjs';
+import {detect} from './pitch.mjs';
+import {dispose,microphone,watchInterruption} from './input.mjs';
+import {draw,historyPoint} from './trace.mjs';
+
+const $=id=>document.getElementById(id);
+const groups={hold:'Hold',slide:'Glide',turn:'Turn',scales:'Scales'};
+const scales={north:'Bilāval',south:'Māyāmāḷavagauḷa',major:'Major'};
+const turns={turn:'Up',dip:'Down',wave:'Double'};
+const state={group:'hold',hold:0,slide:1,turn:'turn',scales:'north',root:150};
+let practice=plan('hold',0),active=null,bank;
+const status=text=>{$('status').textContent=text};
+const idleHint='Use headphones and sing along.';
+function choices(id,entries,current,change){
+  const nav=$(id);
+  nav.replaceChildren(...Object.entries(entries).map(([value,label])=>{
+    const btn=document.createElement('button');
+    btn.type='button';btn.textContent=label;
+    btn.setAttribute('aria-pressed',String(value===String(current)));
+    btn.onclick=()=>{
+      if(btn.getAttribute('aria-pressed')==='true')return;
+      change(value);
+      nav.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
+      update();
+    };
+    return btn;
+  }));
+}
+function noteChoices(){
+  const g=state.group;
+  $('notes').className=['turn','scales'].includes(g)?'options':'';
+  const items=g==='turn'?turns:g==='scales'?scales:{...syllables};
+  if(g==='slide')delete items[0];
+  $('notes').setAttribute('aria-label',g==='slide'?'Glide from Sa to this note and back':g==='turn'?'Turn shape':g==='scales'?'Scale':'Hold this note');
+  choices('notes',items,state[g],v=>state[g]=['hold','slide'].includes(g)?Number(v):v);
+}
+choices('modes',groups,state.group,g=>{state.group=g;noteChoices()});
+noteChoices();
+const roots=Array.from({length:23},(_,i)=>150*2**((i-10)/12));
+let key=10;
+function update(){
+  const g=state.group;
+  state.root=roots[key];
+  practice=plan(g==='scales'?state.scales:g==='turn'?state.turn:g,g==='turn'?1:state[g]);
+  $('key').textContent='Sa · '+Math.round(state.root)+' Hz';
+  $('down').disabled=key===0;$('up').disabled=key===roots.length-1;
+  if(active?.ready)play(active);
+  else draw($('trace'),practice,0,[],false);
+}
+$('down').onclick=()=>{if(key>0){key--;update()}};
+$('up').onclick=()=>{if(key<roots.length-1){key++;update()}};
+function stop(message=idleHint){
+  const old=active;
+  active=null;
+  if(old){
+    cancelAnimationFrame(old.frame);
+    old.wake?.release().catch(()=>{});
+    old.mic?.disconnect();
+    dispose(old.stream);
+    old.source?.stop();
+    old.ctx.close().catch(()=>{});
+  }
+  $('inputLabel').hidden=true;$('privacy').hidden=false;
+  $('input').replaceChildren();
+  $('start').classList.remove('active');$('start').firstElementChild.textContent='Start';
+  status(message);draw($('trace'),practice,0,[],false);
+}
+function play(s){
+  const {ctx}=s;
+  const {samples,loop,offset=0}=render(bank,practice,state.root);
+  const buffer=ctx.createBuffer(1,samples.length,rate);
+  buffer.copyToChannel(samples,0);
+  const source=ctx.createBufferSource();
+  source.buffer=buffer;source.loop=true;source.loopStart=loop/rate;source.loopEnd=buffer.duration;
+  const gain=ctx.createGain();
+  source.connect(gain).connect(ctx.destination);
+  const when=ctx.currentTime+.016;
+  gain.gain.setValueAtTime(0,when);
+  gain.gain.linearRampToValueAtTime(.78,when+.025);
+  source.start(when,offset/rate);
+  if(s.source){
+    s.gain.gain.cancelScheduledValues(when);
+    s.gain.gain.setValueAtTime(s.gain.gain.value,when);
+    s.gain.gain.linearRampToValueAtTime(0,when+.035);
+    s.source.stop(when+.04);
+  }
+  Object.assign(s,{source,gain,when,history:[],last:-1});
+}
+function frame(s){
+  if(active!==s)return;
+  const {ctx}=s;
+  const stamp=ctx.getOutputTimestamp?.();
+  const clock=stamp?.contextTime>0?stamp.contextTime:ctx.currentTime-(ctx.outputLatency||0);
+  const time=Math.max(0,clock-s.when);
+  if(s.analyser&&time-s.last>=.012){
+    s.last=time;
+    s.analyser.getFloatTimeDomainData(s.data);
+    const hz=detect(s.data.subarray(s.data.length-s.size),ctx.sampleRate);
+    const t=Math.max(0,time-.025);
+    historyPoint(s.history,t,hz,state.root,cents(practice,t),Math.abs(cents(practice,t+.025)-cents(practice,t-.025))>15);
+  }
+  draw($('trace'),practice,time,s.history,true);
+  s.frame=requestAnimationFrame(()=>frame(s));
+}
+function showInputs(devices,id){
+  const input=$('input');
+  input.replaceChildren(...devices.map((d,i)=>new Option(d.label||'Microphone '+(i+1),d.deviceId)));
+  if(!id)input.add(new Option('Browser microphone',''),0);
+  input.value=id||'';
+  $('inputLabel').hidden=false;$('privacy').hidden=true;
+}
+async function connect(s,requested=''){
+  const ticket=++s.ticket;
+  const valid=()=>active===s&&ticket===s.ticket;
+  const interrupted=()=>stop('Audio paused. Check your headphones and tap Start.');
+  watchInterruption(s.ctx,null,valid,interrupted);
+  s.mic?.disconnect();dispose(s.stream);s.stream=null;s.analyser=null;s.history=[];
+  status('Connecting microphone…');
+  try{
+    const info=await microphone(navigator.mediaDevices,requested,valid,stream=>s.stream=stream);
+    if(!valid()){dispose(info.stream);return}
+    s.stream=info.stream;
+    const {ctx}=s;
+    const mic=ctx.createMediaStreamSource(info.stream);
+    const analyser=ctx.createAnalyser();
+    s.size=Math.round(ctx.sampleRate*.05);
+    analyser.fftSize=2**Math.ceil(Math.log2(s.size));
+    // This graph ends at the analyser. There is no microphone-to-speakers path.
+    mic.connect(analyser);
+    Object.assign(s,{mic,analyser,data:new Float32Array(analyser.fftSize)});
+    showInputs(info.devices,info.selected?.deviceId);
+    watchInterruption(ctx,info.track,valid,interrupted);
+    if(ctx.state!=='running')await ctx.resume();
+    if(valid())status(info.confirmed?'':requested?'Using the microphone shown below.':'Check input below. Built-in mic unverified.');
+  }catch(error){
+    if(!valid())return;
+    dispose(s.stream);s.stream=null;s.analyser=null;
+    if(error.name==='NotAllowedError'){
+      status('Listening only. Allow microphone access in site settings to see your pitch.');
+    }else{
+      status('Listening only. Choose a microphone or reconnect your headphones.');
+      const devices=await navigator.mediaDevices?.enumerateDevices?.().catch(()=>[]);
+      const choices=devices?.filter(d=>d.kind==='audioinput'&&d.deviceId);
+      if(valid()&&choices?.length){
+        showInputs(choices);
+        $('input').options[0].text='Choose microphone';
+        $('input').value='';
+      }
+    }
+  }
+}
+$('input').onchange=()=>{if(active&&$('input').value)connect(active,$('input').value)};
+async function start(){
+  if(active){stop();return}
+  let s;
+  try{
+    const ctx=new AudioContext({latencyHint:'interactive'});
+    s=active={ctx,ticket:0,history:[]};
+    $('start').classList.add('active');$('start').firstElementChild.textContent='Stop';
+    status('Preparing voice…');
+    const resume=ctx.resume();
+    const load=bank||fetch('./voice.pcm').then(async r=>{
+      if(!r.ok)throw Error('Missing voice');
+      return new Int16Array(await r.arrayBuffer());
+    });
+    navigator.wakeLock?.request('screen').then(w=>{if(active===s)s.wake=w;else w.release()}).catch(()=>{});
+    const [,data]=await Promise.all([resume,load]);
+    if(active!==s)return;
+    bank=data;s.ready=true;
+    play(s);frame(s);
+    connect(s);
+  }catch(e){
+    if(!s||active===s)stop('Sound unavailable. Check your connection and tap Start.');
+  }
+}
+$('start').onclick=start;
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&active)stop();
+  if(e.code==='Space'&&!e.repeat&&e.target===document.body){e.preventDefault();start()}
+});
+window.addEventListener('pagehide',()=>stop());
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)stop()});
+new ResizeObserver(()=>{if(!active)draw($('trace'),practice,0,[],false)}).observe($('trace'));
+document.fonts.ready.then(()=>{if(!active)draw($('trace'),practice,0,[],false)});
+update();

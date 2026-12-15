@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbfaf6">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#131917">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Svara">
+<meta name="description" content="Hold a note or follow a sung phrase. See your pitch as you sing.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="canonical" href="https://svara.eeshan.xyz/">
+<link rel="icon" href="./icons/svara.svg" type="image/svg+xml">
+<link rel="icon" href="./icons/32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="./icons/180.png">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./style.css">
+<title>Svara</title>
+</head>
+<body>
+<main>
+  <header>
+    <a class="brand" href="./credits.html" title="About Svara and the singers"><img width="32" height="32" src="./icons/svara.svg" alt="">Svara</a>
+    <div class="tonic">
+      <button type="button" id="down" aria-label="Lower Sa by a semitone">−</button>
+      <output id="key" aria-live="polite"></output>
+      <button type="button" id="up" aria-label="Raise Sa by a semitone">+</button>
+    </div>
+  </header>
+  <section class="practice" aria-label="Singing practice">
+    <nav id="modes" aria-label="Exercise"></nav>
+    <div class="plot"><canvas id="trace" role="img" aria-label="Pitch over time. Gold is the singer. The dark line follows your voice and turns teal as you match."></canvas></div>
+    <nav id="notes" aria-label="Choose a note"></nav>
+    <div class="transport">
+      <button type="button" id="start"><span>Start</span></button>
+      <p id="status" role="status">Use headphones and sing along.</p>
+    </div>
+  </section>
+  <footer>
+    <label id="inputLabel" hidden>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg>
+      <select id="input" aria-label="Microphone"></select>
+    </label>
+    <span id="privacy">Microphone audio stays on this device.</span>
+  </footer>
+</main>
+<script type="module" src="./app.mjs"></script>
+</body></html>
