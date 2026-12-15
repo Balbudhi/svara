@@ -1,7 +1,7 @@
 import {render,plan,cents,syllables,rate} from './music.mjs';
 import {detect} from './pitch.mjs';
-import {dispose,microphone,watchInterruption} from './input.mjs';
-import {draw,historyPoint} from './trace.mjs';
+import {dispose,microphone,watchInterruption} from './input.mjs?v=2';
+import {draw,historyPoint} from './trace.mjs?v=2';
 
 const $=id=>document.getElementById(id);
 const groups={hold:'Hold',slide:'Glide',turn:'Turn',scales:'Scales'};
