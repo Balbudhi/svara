@@ -1,4 +1,24 @@
 import {cents} from './music.mjs';
+import {detect} from './pitch.mjs';
+
+// The analyser buffer ends at this redraw. Read actual windows from the last
+// 200 ms, never join across missing audio or sample the previous exercise.
+export function sampleHistory(session,time,rate,plan,root){
+  const {history,data,last}=session;
+  const size=Math.round(rate*.05);
+  const start=Math.max(last,.05-1/60,time-.2,time-(data.length-size)/rate);
+  if(time<.05||time<=last)return;
+  const count=Math.max(1,Math.round((time-start)*60));
+  for(let i=count-1;i>=0;i--){
+    const lag=i*(time-start)/count;
+    const end=data.length-Math.round(lag*rate);
+    const hz=detect(data.subarray(end-size,end),rate);
+    const t=time-lag-.025;
+    const moving=Math.abs(cents(plan,t+.025)-cents(plan,t-.025))>15;
+    historyPoint(history,t,hz,root,cents(plan,t),moving);
+  }
+  session.last=time;
+}
 
 export function historyPoint(history,t,hz,root,target,moving){
   const prev=history.at(-1);
@@ -9,6 +29,20 @@ export function historyPoint(history,t,hz,root,target,moving){
   const since=joined&&near&&prev.near?prev.since:t;
   history.push({t,raw,value,near,since,locked:near&&t-since>=(moving?.05:.12)});
   while(history.length>1&&history[0].t<t-6)history.shift();
+}
+
+// Ignore short deviations and gaps. Moving exercises already have a changing target.
+export function holdCue(history,target){
+  const end=history.at(-1);
+  if(end?.value==null)return '';
+  const direction=Math.sign(end.value-target);
+  for(let i=history.length-1;i>=0;i--){
+    const pt=history[i];
+    if(pt.value==null||direction*(pt.value-target)<25||direction*(pt.raw-target)<25)return '';
+    if(i<history.length-1&&history[i+1].t-pt.t>.08)return '';
+    if(end.t-pt.t>=.22)return direction>0?'Sing lower':'Sing higher';
+  }
+  return '';
 }
 
 export function draw(canvas,plan,time,history,running){
@@ -23,10 +57,11 @@ export function draw(canvas,plan,time,history,running){
   c.clearRect(0,0,width,height);
   const colors=getComputedStyle(canvas);
   const color=name=>colors.getPropertyValue('--'+name).trim();
-  const muted=color('muted'),ink=color('ink'),gold=color('gold'),teal=color('teal');
+  const guide=color('ink'),voice=color('voice'),match=color('match');
   const compact=width<540;
-  const left=compact?(plan.scale?54:44):64,right=width-9;
-  const now=left+(right-left)*.455;
+  const idleNote=plan.mode==='hold'&&!running;
+  const left=idleNote?9:compact?(plan.scale?54:44):64,right=width-9;
+  const now=width/2;
   const seconds=plan.scale?(compact?4.5:7.4):compact?3.2:5.3;
   const px=(right-left)/seconds;
   const lanes=plan.lanes,span=lanes.at(-1)[0]-lanes[0][0];
@@ -42,37 +77,42 @@ export function draw(canvas,plan,time,history,running){
   }
   c.lineCap='round';c.lineJoin='round';
   const labelSize=plan.scale?Math.max(12,Math.min(compact?16:20,usable/14)):compact?20:24;
-  c.font='500 '+labelSize+'px SvaraSerif, Georgia, serif';
-  c.textBaseline='middle';c.textAlign='right';
-  for(const [v,name] of lanes){
-    c.fillStyle=ink;c.fillText(name,left-(compact?10:15),y(v));
-    line(left,y(v),right,y(v),color('rule'));
-  }
-  if(!span){
-    // Quiet guide marks a semitone above and below Sa without adding a second scale.
-    for(const d of [-100,100]){
-      const yy=y(lanes[0][0]+d);
-      line(left,yy,right,yy,color('faint'));
+  c.textBaseline='middle';
+  if(idleNote){
+    c.font='500 '+Math.min(compact?56:76,height*.25)+'px Cormorant, Georgia, serif';
+    c.textAlign='center';c.fillStyle=guide;
+    c.fillText(lanes[0][1],now,height/2-Math.min(height*.25,compact?53:67));
+  }else{
+    c.font='500 '+labelSize+'px Cormorant, Georgia, serif';
+    c.textAlign='right';
+    let previousY=Infinity;
+    for(const [v,name] of lanes){
+      const yy=y(v);
+      // On short landscape displays separate the closest scale labels.
+      const crowded=previousY-yy<labelSize*1.1;
+      c.fillStyle=guide;c.fillText(name,left-(compact?9:14),yy-(crowded?3:0));
+      previousY=yy;
+      if(span)line(left,yy,right,yy,color('rule'));
     }
   }
   const predicted=cents(plan,time),center=y(predicted);
   const fade=c.createLinearGradient(left,0,right,0);
-  for(const [at,opacity] of [[0,'14'],[.32,'65'],[.45,'cc'],[.53,'ff'],[.88,'dc'],[1,'32']]){
-    fade.addColorStop(at,gold+opacity);
+  for(const [at,opacity] of [[0,'12'],[.25,'88'],[.5,'ff'],[.75,'c0'],[1,'12']]){
+    fade.addColorStop(at,guide+opacity);
   }
-  c.strokeStyle=fade;c.lineWidth=2.3;c.beginPath();
+  c.strokeStyle=fade;c.lineWidth=span?2.2:1.65;c.beginPath();
   for(let i=left;i<=right;i+=1.2)c.lineTo(i,y(cents(plan,time+(i-now)/px)));
   c.stroke();
   if(running)line(now,top,now,height-top,color('rule'));
-  c.strokeStyle=gold;c.lineWidth=1.8;
-  dot(now,center,6,color('bg'));c.stroke();
-  if(!running)dot(now,center,2.3,gold);
+  c.strokeStyle=guide;c.lineWidth=1.8;
+  dot(now,center,7,color('bg'));c.stroke();
+  if(!running)dot(now,center,2.6,guide);
   let prev=null;
   for (const pt of history){
     const xx=x(pt.t);
     if(xx<left||pt.value===null){prev=null;continue}
     const yy=Math.min(height-4,Math.max(4,y(pt.value)));
-    const paint=pt.locked?teal:ink;
+    const paint=pt.locked?match:voice;
     c.globalAlpha=Math.min(1,Math.max(0,(xx-left)/(now-left)*1.25));
     if(prev&&pt.t-prev.t<.085&&Math.abs(pt.value-prev.v)<230){
       line(prev.xx,prev.yy,xx,yy,paint,pt.locked?4.6:2.6);
@@ -82,11 +122,7 @@ export function draw(canvas,plan,time,history,running){
   c.globalAlpha=1;
   if(prev&&time-prev.t<.1){
     const pt=history.at(-1);
-    if(pt.locked)dot(prev.xx,prev.yy,17,teal+'22');
-    dot(prev.xx,prev.yy,pt.locked?6.5:5,pt.locked?teal:ink);
-    if(prev.yy===4||prev.yy===height-4){
-      c.fillStyle=muted;c.font='14px system-ui';c.textAlign='center';
-      c.fillText(prev.yy===4?'Higher':'Lower',now,prev.yy===4?22:height-22);
-    }
+    if(pt.locked)dot(prev.xx,prev.yy,17,match+'33');
+    dot(prev.xx,prev.yy,pt.locked?6.5:5,pt.locked?match:voice);
   }
 }

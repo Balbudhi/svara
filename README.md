@@ -1,8 +1,12 @@
-# Svara · स्वर
+# svara · स्वर
 
 A continuous, voice-led singing exercise for https://svara.eeshan.xyz. Sound and microphone analysis run together in the browser. No signup, saved microphone audio, analytics or uploads.
 
 ## Practice contract
+
+The first view opens on a single Sa with a plain pitch guide, exercise choices, note choices, Start and controls to lower or raise the whole guide. Use the lowercase name for the tab and home screen. Keep branding, frequency units and standing instructions off the chart. Use Bhakti’s red and ivory with locally hosted Cormorant Garamond. Keep help and attribution a link away. The visible input selector and actionable errors remain available during practice.
+
+On a held note only, give a short directional cue after a consistent deviation. A voice below the guide needs to go higher and vice versa. Clear the cue on silence, a match, a new exercise or Stop. Follow the moving trace for other exercises. Keep the existing microphone and playback lifecycle throughout.
 
 A user gesture starts the sung guide and requests audio input. Output goes to the system route. Use headphones before starting. Prefer the device's own microphone by its browser label, request the specific device and check the track actually returned. Show the active input and let the singer override it. If the browser cannot identify or offer the built-in microphone, disclose this. Never promise hardware separation based only on an audio constraint. Playback remains available without input.
 

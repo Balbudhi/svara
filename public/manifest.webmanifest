@@ -1,5 +1,5 @@
 {
-  "name":"Svara","short_name":"Svara","id":"/","start_url":"/","scope":"/",
-  "display":"standalone","background_color":"#fbfaf6","theme_color":"#123f3b",
-  "icons":[{"src":"/icons/192.png","type":"image/png","sizes":"192x192"},{"src":"/icons/512.png","type":"image/png","sizes":"512x512"}]
+  "name":"svara","short_name":"svara","id":"/","start_url":"/","scope":"/",
+  "display":"standalone","background_color":"#6b0e16","theme_color":"#6b0e16",
+  "icons":[{"src":"/icons/192.png?v=3","type":"image/png","sizes":"192x192"},{"src":"/icons/512.png?v=3","type":"image/png","sizes":"512x512"}]
 }

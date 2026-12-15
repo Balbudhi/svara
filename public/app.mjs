@@ -1,7 +1,6 @@
-import {render,plan,cents,syllables,rate} from './music.mjs';
-import {detect} from './pitch.mjs';
+import {render,plan,syllables,rate} from './music.mjs';
 import {dispose,microphone,watchInterruption} from './input.mjs?v=2';
-import {draw,historyPoint} from './trace.mjs?v=2';
+import {draw,sampleHistory,holdCue} from './trace.mjs?v=3';
 
 const $=id=>document.getElementById(id);
 const groups={hold:'Hold',slide:'Glide',turn:'Turn',scales:'Scales'};
@@ -10,12 +9,17 @@ const turns={turn:'Up',dip:'Down',wave:'Double'};
 const state={group:'hold',hold:0,slide:1,turn:'turn',scales:'north',root:150};
 let practice=plan('hold',0),active=null,bank;
 const status=text=>{$('status').textContent=text};
-const idleHint='Use headphones and sing along.';
+let pitchTimer;
+function cue(text=''){
+  const el=$('cue');
+  if(el.textContent!==text)el.textContent=text;
+}
 function choices(id,entries,current,change){
   const nav=$(id);
   nav.replaceChildren(...Object.entries(entries).map(([value,label])=>{
     const btn=document.createElement('button');
     btn.type='button';btn.textContent=label;
+    if(label==='Ṡa')btn.setAttribute('aria-label','High Sa');
     btn.setAttribute('aria-pressed',String(value===String(current)));
     btn.onclick=()=>{
       if(btn.getAttribute('aria-pressed')==='true')return;
@@ -31,6 +35,7 @@ function noteChoices(){
   $('notes').className=['turn','scales'].includes(g)?'options':'';
   const items=g==='turn'?turns:g==='scales'?scales:{...syllables};
   if(g==='slide')delete items[0];
+  $('trace').classList.toggle('hold',g==='hold');
   $('notes').setAttribute('aria-label',g==='slide'?'Glide from Sa to this note and back':g==='turn'?'Turn shape':g==='scales'?'Scale':'Hold this note');
   choices('notes',items,state[g],v=>state[g]=['hold','slide'].includes(g)?Number(v):v);
 }
@@ -42,14 +47,25 @@ function update(){
   const g=state.group;
   state.root=roots[key];
   practice=plan(g==='scales'?state.scales:g==='turn'?state.turn:g,g==='turn'?1:state[g]);
-  $('key').textContent='Sa · '+Math.round(state.root)+' Hz';
+  clearTimeout(pitchTimer);cue();
   $('down').disabled=key===0;$('up').disabled=key===roots.length-1;
   if(active?.ready)play(active);
   else draw($('trace'),practice,0,[],false);
 }
-$('down').onclick=()=>{if(key>0){key--;update()}};
-$('up').onclick=()=>{if(key<roots.length-1){key++;update()}};
-function stop(message=idleHint){
+function shiftPitch(step){
+  if(!roots[key+step])return;
+  key+=step;
+  update();
+  if(!active){
+    const distance=Math.abs(key-10);
+    cue(!distance?'Starting pitch':distance+(distance===1?' step ':' steps ')+(key>10?'higher':'lower'));
+    pitchTimer=setTimeout(()=>cue(),1400);
+  }
+}
+$('down').onclick=()=>shiftPitch(-1);
+$('up').onclick=()=>shiftPitch(1);
+function stop(message=''){
+  clearTimeout(pitchTimer);cue();
   const old=active;
   active=null;
   if(old){
@@ -60,7 +76,7 @@ function stop(message=idleHint){
     old.source?.stop();
     old.ctx.close().catch(()=>{});
   }
-  $('inputLabel').hidden=true;$('privacy').hidden=false;
+  $('inputLabel').hidden=true;
   $('input').replaceChildren();
   $('start').classList.remove('active');$('start').firstElementChild.textContent='Start';
   status(message);draw($('trace'),practice,0,[],false);
@@ -93,12 +109,10 @@ function frame(s){
   const clock=stamp?.contextTime>0?stamp.contextTime:ctx.currentTime-(ctx.outputLatency||0);
   const time=Math.max(0,clock-s.when);
   if(s.analyser&&time-s.last>=.012){
-    s.last=time;
     s.analyser.getFloatTimeDomainData(s.data);
-    const hz=detect(s.data.subarray(s.data.length-s.size),ctx.sampleRate);
-    const t=Math.max(0,time-.025);
-    historyPoint(s.history,t,hz,state.root,cents(practice,t),Math.abs(cents(practice,t+.025)-cents(practice,t-.025))>15);
+    sampleHistory(s,time,ctx.sampleRate,practice,state.root);
   }
+  if(practice.mode==='hold')cue(holdCue(s.history,practice.lanes[0][0]));
   draw($('trace'),practice,time,s.history,true);
   s.frame=requestAnimationFrame(()=>frame(s));
 }
@@ -107,14 +121,14 @@ function showInputs(devices,id){
   input.replaceChildren(...devices.map((d,i)=>new Option(d.label||'Microphone '+(i+1),d.deviceId)));
   if(!id)input.add(new Option('Browser microphone',''),0);
   input.value=id||'';
-  $('inputLabel').hidden=false;$('privacy').hidden=true;
+  $('inputLabel').hidden=false;
 }
 async function connect(s,requested=''){
   const ticket=++s.ticket;
   const valid=()=>active===s&&ticket===s.ticket;
   const interrupted=()=>stop('Audio paused. Check your headphones and tap Start.');
   watchInterruption(s.ctx,null,valid,interrupted);
-  s.mic?.disconnect();dispose(s.stream);s.stream=null;s.analyser=null;s.history=[];
+  cue();s.mic?.disconnect();dispose(s.stream);s.stream=null;s.analyser=null;s.history=[];
   status('Connecting microphone…');
   try{
     const info=await microphone(navigator.mediaDevices,requested,valid,stream=>s.stream=stream);
@@ -123,15 +137,14 @@ async function connect(s,requested=''){
     const {ctx}=s;
     const mic=ctx.createMediaStreamSource(info.stream);
     const analyser=ctx.createAnalyser();
-    s.size=Math.round(ctx.sampleRate*.05);
-    analyser.fftSize=2**Math.ceil(Math.log2(s.size));
+    analyser.fftSize=Math.min(32768,2**Math.ceil(Math.log2(ctx.sampleRate*.25)));
     // This graph ends at the analyser. There is no microphone-to-speakers path.
     mic.connect(analyser);
-    Object.assign(s,{mic,analyser,data:new Float32Array(analyser.fftSize)});
+    Object.assign(s,{mic,analyser,last:-1,data:new Float32Array(analyser.fftSize)});
     showInputs(info.devices,info.selected?.deviceId);
     watchInterruption(ctx,info.track,valid,interrupted);
     if(ctx.state!=='running')await ctx.resume();
-    if(valid())status(info.confirmed?'':requested?'Using the microphone shown below.':'Check input below. Built-in mic unverified.');
+    if(valid())status(info.confirmed||requested?'':'Couldn’t confirm the built-in mic. Check the selection.');
   }catch(error){
     if(!valid())return;
     dispose(s.stream);s.stream=null;s.analyser=null;
@@ -152,6 +165,7 @@ async function connect(s,requested=''){
 $('input').onchange=()=>{if(active&&$('input').value)connect(active,$('input').value)};
 async function start(){
   if(active){stop();return}
+  clearTimeout(pitchTimer);cue();
   let s;
   try{
     const ctx=new AudioContext({latencyHint:'interactive'});
