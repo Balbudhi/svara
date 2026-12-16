@@ -4,7 +4,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {render,plan,cents,syllables} from '../public/music.mjs';
 import {detect} from '../public/pitch.mjs';
 import {chooseInput,verifyInput} from '../public/input.mjs';
-const bank=new Int16Array(readFileSync(new URL('../public/voice.pcm',import.meta.url)).buffer);
+const bank=new Int16Array(readFileSync(new URL('../public/guide.pcm',import.meta.url)).buffer);
 test('one continuous hold, movement boundaries, two scale orders',()=>{
  for (let i=0;i<8;i++){
   const p=plan('hold',i);
@@ -30,13 +30,13 @@ test('independent pitch, including actual octave and silence',()=>{
   assert.equal(detect(Float32Array.from(sample(0),(_,i)=>.04*Math.cos(i*i)),sr),null);
  }
 });
-test('audible sustained vowels, pitch in the chosen key, continuous across the loop',()=>{
+test('audible strings, pitch in the chosen key, continuous across complete phrase repeats',()=>{
  for(const name of ['hold','turn','slide','north','south','dip','wave']){
   for(const step of name==='hold'?[0,1,2,3,4,5,6,7]:[1]){
    const p=plan(name,step);
    for(const root of [110,150,220]){
     const {samples,loop}=render(bank,p,root);
-    assert.ok(loop>0 && samples.length-loop===Math.round(p.duration*16000));
+    assert.ok(loop>0 && (samples.length-loop)%Math.round(p.duration*16000)===0 && samples.length-loop>=9*16000);
     assert.ok(samples.every(x=>Number.isFinite(x)&&Math.abs(x)<=1));
     let good=0,total=0;
     for(let i=loop+400;i<samples.length-400;i+=480){
@@ -68,4 +68,22 @@ test('choose a physical built-in input, verify what was granted',()=>{
  assert.equal(verifyInput({label:air.label,getSettings:()=>({deviceId:'a'})},builtin),false);
  assert.equal(verifyInput({label:'',getSettings:()=>({})},builtin),false);
  assert.equal(verifyInput({label:builtin.label,getSettings:()=>({deviceId:'b'})},builtin),true);
+});
+
+test('the sustained guide has evolving strokes and keeps ringing between syllables',()=>{
+ const rms=x=>Math.sqrt(x.reduce((sum,y)=>sum+y*y,0)/x.length);
+ const held=render(bank,plan('hold',0),150);
+ const tail=held.samples.subarray(held.loop);
+ const levels=[];
+ for(let i=0;i+1600<=tail.length;i+=1600)levels.push(rms(tail.subarray(i,i+1600)));
+ levels.sort((a,b)=>a-b);
+ assert.ok(levels[Math.floor(levels.length*.9)]>levels[Math.floor(levels.length*.1)]*1.35,'the recorded dynamics survive');
+ assert.ok(levels[0]>.017,'no holes in the ringing note');
+ for(const mode of ['north','south','major']){
+  const {samples,loop}=render(bank,plan(mode,0),150);
+  for(let j=1;j<14;j++){
+   const at=loop+j*12800;
+   assert.ok(rms(samples.subarray(at-100,at+100))>.02,mode+' transition '+j);
+  }
+ }
 });

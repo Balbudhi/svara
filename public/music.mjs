@@ -33,63 +33,77 @@ export function cents(p,time){
     default:return p.delta*(.5-.5*Math.cos(2*Math.PI*u));
   }
 }
-// Read adjacent pitch-synchronous vowel cycles and interpolate both timbre and phase.
-function vowel(bank,base,pos,phase){
-  const f=Math.floor(pos),r=pos-f;
-  const i=Math.floor(phase),q=phase-i;
-  const a=base+6200+128*f+i,b=i===127?a-127:a+1;
-  return ((1-r)*(bank[a]*(1-q)+bank[b]*q)+r*(bank[a+128]*(1-q)+bank[b+128]*q))/32768;
+// The bank contains nine intact sung attacks and two 15-second pairs
+// of isolated strings and full acoustic tanpura, prepared in tools/guide.py.
+const noteFrames=11200,stringFrames=15*rate,stringsStart=9*noteFrames;
+const voiceHz=[154,168,193,205,230,254,285,309,165];
+function sample(bank,start,position){
+  const i=Math.floor(position),f=position-i;
+  return (bank[start+i]*(1-f)+bank[start+i+1]*f)/4095;
 }
-const size=6200+32*128;
+function stringPlayer(bank,hz,position,drone=false){
+  const high=hz>190;
+  const base=stringsStart+((drone?2:0)+(high?1:0))*stringFrames;
+  const recorded=high?235.75:138.75;
+  const overlap=rate*.48,period=stringFrames-overlap-2;
+  let pos=position*rate;
+  return target=>{
+    let y=sample(bank,base,pos);
+    if(pos>=period){
+      const angle=(pos-period)/overlap*Math.PI/2;
+      y=y*Math.cos(angle)+sample(bank,base,pos-period)*Math.sin(angle);
+    }
+    pos+=target/recorded;
+    if(pos>=period+overlap)pos-=period;
+    return y;
+  };
+}
+function sing(bank,out,at,index,hz,level){
+  const speed=hz/voiceHz[index];
+  const n=Math.min(Math.ceil((noteFrames-1)/speed),Math.round(.76*rate));
+  for(let j=0;j<n;j++){
+    const x=sample(bank,index*noteFrames,j*speed);
+    out[at+j]+=level*x*ease((n-j)/640);
+  }
+}
 export function render(bank,p,root){
-  if(bank.length!==9*size||!Number.isFinite(root)||root<80||root>380)throw Error('Invalid voice or Sa');
-  const n=Math.round(rate*p.duration),loop=p.scale?12800:n;
-  const samples=new Float32Array(n+loop);
-  const block=p.scale?12800:n;
-  let phase=0,head=0;
-  let cycles=0;
-  if(!p.scale){
-    for(let i=0;i<n;i++)cycles+=root*2**(cents(p,i/rate)/1200)/rate;
+  if(bank.length!==stringsStart+4*stringFrames||!Number.isFinite(root)||root<80||root>380)throw Error('Invalid guide or Sa');
+  // Let the plucks evolve over several repetitions of the same gesture.
+  const period=Math.round(rate*p.duration),n=period*Math.ceil(9/p.duration);
+  let loop=p.scale?12800:period;
+  const audio=new Float32Array(n+loop);
+  const middle=p.mode==='hold'?p.steps[p.index]:p.scale?600:p.delta/2;
+  const lead=stringPlayer(bank,root*2**(middle/1200),.12);
+  const tonic=stringPlayer(bank,root,.17,true);
+  const held=p.mode==='hold';
+  const bed=held&&p.index===0 ? .018 : held ? (root>190 ? .010 : .014) : p.scale ? .013 : .021;
+  for(let i=0;i<audio.length;i++){
+    const t=(i-(p.scale?loop:0))/rate;
+    const hz=root*2**(cents(p,t)/1200);
+    const string=lead(hz);
+    audio[i]=string*(p.scale ? .079 : .104)+bed*tonic(root);
   }
-  const tuning=cycles?Math.round(cycles)/cycles:1;
-  const first=p.scale?0:p.mode==='hold'?p.index:0;
-  const start=p.scale?0:-loop;
-  // First traversal includes the onset. Subsequent traversals sustain the vowel.
-  const pitch=[154,168,193,205,230,254,285,309,168];
-  const length=[4730,1580,2380,3600,2380,2770,2270,3410,2640];
-  const attackBase=first*size;
-  let best=Infinity;
-  // Enter the repeating waveform at a low slope to avoid an audible join.
-  for(let j=1;j<126;j++){
-    const slope=Math.abs(vowel(bank,attackBase,.01,j+1)-vowel(bank,attackBase,.01,j-1));
-    if(slope<best){best=slope;phase=j;}
+  // Choose a gentle part of the waveform within 1 ms of the repeat point.
+  const pickup=loop;
+  for(let j=pickup-1;j>=pickup-16;j--){
+    if(Math.abs(audio[j]-audio[j-1])<Math.abs(audio[loop]-audio[loop-1]))loop=j;
   }
-  for(let i=start;i<n;i++){
-    const t=i/rate;
-    const part=Math.floor(i/block);
-    const step=p.scale?Math.min(part,14-part):first;
-    const idx=p.mode==='south'&&step===1?8:step;
-    const base=idx*size;
-    const local=p.scale?i%block:i+loop;
-    const level=p.scale?Math.min(1,(block-local)/380):1;
-    const breath=3.2*Math.sin(2*Math.PI*t/p.duration*3)+1.8*Math.sin(2*Math.PI*t/p.duration*5);
-    const hz=root*2**((cents(p,t)+breath)/1200)*tuning;
-    const pos=15.5-15.49*Math.cos(2*Math.PI*(p.scale?local/block:t/p.duration));
-    const wave=vowel(bank,base,pos,phase);
-    if(local===0)head=0;
-    const blend=ease((head/length[idx]-.66)/.34);
-    const j=Math.floor(head),f=head-j;
-    const onset=head<length[idx]?((1-f)*bank[base+j]+f*bank[base+j+1])/32768:0;
-    const sound=onset*(1-blend)+wave*blend;
-    head+=hz/pitch[idx];
-    const attack=p.scale?Math.min(1,local/140):Math.min(1,local/180);
-    samples[i+loop]=sound*attack*level*.76*(1-.032*Math.sin(2*Math.PI*t/p.duration*2));
-    phase=(phase+128*hz/rate)%128;
+  const samples=audio.subarray(0,loop+n);
+  // Blend into the pickup that immediately precedes the first loop sample.
+  // Only the instrument wraps. A held syllable is articulated just once.
+  const fade=Math.round(rate*.48);
+  for(let j=0;j<fade;j++){
+    const k=samples.length-fade+j,angle=j/fade*Math.PI/2;
+    samples[k]=samples[k]*Math.cos(angle)+samples[loop-fade+j]*Math.sin(angle);
   }
   if(p.scale){
-    // Loop over the scale itself, including the sung syllables.
-    samples.set(samples.subarray(loop,loop+block),0);
-    return {samples,loop,offset:loop};
+    for(let j=0;j<14;j++){
+      const step=Math.min(j,14-j);
+      sing(bank,samples,loop+12800*j,p.mode==='south'&&step===1?8:step,root*2**(p.steps[step]/1200),.1);
+    }
+  }else{
+    const step=p.mode==='hold'?p.index:0;
+    sing(bank,samples,0,step,root*2**(p.steps[step]/1200),.099);
   }
-  return {samples,loop,offset:0};
+  return {samples,loop,offset:p.scale?loop:0};
 }

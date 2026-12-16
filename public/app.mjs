@@ -1,4 +1,4 @@
-import {render,rate} from './music.mjs';
+import {render,rate} from './music.mjs?v=7';
 import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=5';
 import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=6';
 import {draw,sampleHistory,holdCue} from './trace.mjs?v=3';
@@ -178,7 +178,7 @@ async function start(){
       return;
     }
     const resume=ctx.resume();
-    const load=bank||fetch('./voice.pcm').then(async r=>{
+    const load=bank||fetch('./guide.pcm').then(async r=>{
       if(!r.ok)throw Error('Missing voice');
       return new Int16Array(await r.arrayBuffer());
     });
