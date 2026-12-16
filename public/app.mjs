@@ -1,5 +1,6 @@
 import {render,plan,syllables,rate} from './music.mjs';
-import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=4';
+import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=5';
+import {bindHeadphones,headphonesSelected} from './output.mjs?v=5';
 import {draw,sampleHistory,holdCue} from './trace.mjs?v=3';
 
 const $=id=>document.getElementById(id);
@@ -71,6 +72,7 @@ function stop(message=''){
   if(old){
     cancelAnimationFrame(old.frame);
     old.wake?.release().catch(()=>{});
+    old.route?.close();
     releaseMic(old);
     old.source?.stop();
     old.ctx.close().catch(()=>{});
@@ -134,6 +136,7 @@ function releaseMic(s){
 }
 function listenOnly(s,message,offerSetup=true){
   if(active!==s)return;
+  if(s.route){stop('Mac microphone disconnected. Tap Start to reconnect.');return}
   s.ticket++;
   releaseMic(s);
   watchInterruption(s.ctx,null,()=>active===s,()=>stop('Audio paused. Tap Start.'));
@@ -153,7 +156,7 @@ async function connect(s){
   status('Connecting microphone…');
   try{
     const md=navigator.mediaDevices;
-    const info=await microphone(md,savedId,valid,stream=>s.stream=stream);
+    const info=await microphone(md,savedId,valid,stream=>s.stream=stream,s.route?.input.deviceId);
     if(!valid()){dispose(info.stream);return}
     const {ctx}=s;
     const mic=ctx.createMediaStreamSource(info.stream);
@@ -167,9 +170,12 @@ async function connect(s){
     });
     watchInterruption(ctx,info.track,valid,interrupted);
     if(ctx.state!=='running')await ctx.resume();
-    if(valid())status(info.selected.label);
+    if(s.route)await s.route.check();
+    if(valid())status(s.route?'Mic · '+info.selected.label+'     /     Sound · '+s.route.output.label:info.selected.label);
   }catch(error){
-    if(valid())listenOnly(s,'Listening only. '+micError(error),error.name!=='NotSupportedError');
+    if(!valid())return;
+    if(s.route)stop(error.name==='Error'?error.message:micError(error));
+    else listenOnly(s,'Listening only. '+micError(error),error.name!=='NotSupportedError');
   }
 }
 
@@ -228,9 +234,30 @@ async function start(){
     navigator.wakeLock?.request('screen').then(w=>{if(active===s)s.wake=w;else w.release()}).catch(()=>{});
     const [,data]=await Promise.all([resume,load]);
     if(active!==s)return;
-    bank=data;s.ready=true;
+    bank=data;
+    const md=navigator.mediaDevices;
+    let headphones=location.hash==='#headphones';
+    if(!headphones&&ctx.setSinkId&&navigator.platform==='MacIntel'&&navigator.maxTouchPoints===0){
+      const devices=await md?.enumerateDevices?.().catch(()=>[]);
+      if(active!==s)return;
+      headphones=headphonesSelected(devices||[]);
+    }
+    if(headphones){
+      status('Connecting headphones…');
+      try{
+        const route=await bindHeadphones(ctx,md,()=>active===s,stop);
+        if(active!==s){route.close();return}
+        s.route=route;
+        await connect(s);
+        if(active!==s)return;
+      }catch(error){
+        if(active===s)stop(error.message);
+        return;
+      }
+    }
+    s.ready=true;
     play(s);frame(s);
-    connect(s);
+    if(!headphones)connect(s);
   }catch(e){
     if(!s||active===s)stop('Sound unavailable. Check your connection and tap Start.');
   }
@@ -240,6 +267,7 @@ window.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&(active||setup||!$('confirm').hidden))stop();
   if(e.code==='Space'&&!e.repeat&&e.target===document.body){e.preventDefault();start()}
 });
+window.addEventListener('hashchange',()=>stop());
 window.addEventListener('pagehide',()=>stop());
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&(active||setup))stop()});
 new ResizeObserver(()=>{if(!active)draw($('trace'),practice,0,[],false)}).observe($('trace'));

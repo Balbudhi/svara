@@ -143,3 +143,10 @@ test('setup resolves a default Mac label to a separate physical ID and never sav
   assert.equal(await setupMicrophone(md,()=>true,()=>{}),'mac');
   assert.ok(local.ended);
 });
+
+test('loss of the matched Mac input before capture never opens a replacement',async()=>{
+  let opens=0;
+  const md=media(inputs,async()=>{opens++;return audio('local','iPhone Microphone')});
+  await assert.rejects(microphone(md,'',()=>true,()=>{},'mac'));
+  assert.equal(opens,0);
+});
