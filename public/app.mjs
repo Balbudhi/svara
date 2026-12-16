@@ -1,5 +1,5 @@
 import {render,plan,syllables,rate} from './music.mjs';
-import {dispose,microphone,watchInterruption} from './input.mjs?v=2';
+import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=4';
 import {draw,sampleHistory,holdCue} from './trace.mjs?v=3';
 
 const $=id=>document.getElementById(id);
@@ -71,13 +71,11 @@ function stop(message=''){
   if(old){
     cancelAnimationFrame(old.frame);
     old.wake?.release().catch(()=>{});
-    old.mic?.disconnect();
-    dispose(old.stream);
+    releaseMic(old);
     old.source?.stop();
     old.ctx.close().catch(()=>{});
   }
-  $('inputLabel').hidden=true;
-  $('input').replaceChildren();
+  cancelSetup();
   $('start').classList.remove('active');$('start').firstElementChild.textContent='Start';
   status(message);draw($('trace'),practice,0,[],false);
 }
@@ -116,55 +114,105 @@ function frame(s){
   draw($('trace'),practice,time,s.history,true);
   s.frame=requestAnimationFrame(()=>frame(s));
 }
-function showInputs(devices,id){
-  const input=$('input');
-  input.replaceChildren(...devices.map((d,i)=>new Option(d.label||'Microphone '+(i+1),d.deviceId)));
-  if(!id)input.add(new Option('Browser microphone',''),0);
-  input.value=id||'';
-  $('inputLabel').hidden=false;
+// Keep the browser's opaque input ID on this origin only. Private browsing or
+// blocked storage may limit this preference to the current page.
+const preference='svara.builtInMic';
+let savedId='',setup=null;
+try{savedId=localStorage.getItem(preference)||''}catch{}
+function remember(id){
+  savedId=id;
+  try{localStorage.setItem(preference,id)}catch{}
 }
-async function connect(s,requested=''){
+function releaseMic(s){
+  s.unwatch?.();
+  s.unwatch=null;
+  s.mic?.disconnect();
+  dispose(s.stream);
+  s.stream=s.mic=s.analyser=null;
+  s.history=[];
+  cue();
+}
+function listenOnly(s,message,offerSetup=true){
+  if(active!==s)return;
+  s.ticket++;
+  releaseMic(s);
+  watchInterruption(s.ctx,null,()=>active===s,()=>stop('Audio paused. Tap Start.'));
+  status(message);
+  $('setup').hidden=!offerSetup;
+}
+function micError(error){
+  if(error.name==='NotAllowedError')return 'Allow microphone access in your browser settings.';
+  if(error.name==='NotSupportedError')return 'This browser can’t select the built-in mic.';
+  return 'Built-in mic unavailable.';
+}
+async function connect(s){
   const ticket=++s.ticket;
   const valid=()=>active===s&&ticket===s.ticket;
   const interrupted=()=>stop('Audio paused. Check your headphones and tap Start.');
   watchInterruption(s.ctx,null,valid,interrupted);
-  cue();s.mic?.disconnect();dispose(s.stream);s.stream=null;s.analyser=null;s.history=[];
   status('Connecting microphone…');
   try{
-    const info=await microphone(navigator.mediaDevices,requested,valid,stream=>s.stream=stream);
+    const md=navigator.mediaDevices;
+    const info=await microphone(md,savedId,valid,stream=>s.stream=stream);
     if(!valid()){dispose(info.stream);return}
-    s.stream=info.stream;
     const {ctx}=s;
     const mic=ctx.createMediaStreamSource(info.stream);
     const analyser=ctx.createAnalyser();
     analyser.fftSize=Math.min(32768,2**Math.ceil(Math.log2(ctx.sampleRate*.25)));
-    // This graph ends at the analyser. There is no microphone-to-speakers path.
     mic.connect(analyser);
     Object.assign(s,{mic,analyser,last:-1,data:new Float32Array(analyser.fftSize)});
-    showInputs(info.devices,info.selected?.deviceId);
+    remember(info.selected.deviceId);
+    s.unwatch=watchInput(md,info.track,info.selected,()=>{
+      if(valid())listenOnly(s,'Listening only. The built-in mic disconnected.');
+    });
     watchInterruption(ctx,info.track,valid,interrupted);
     if(ctx.state!=='running')await ctx.resume();
-    if(valid())status(info.confirmed||requested?'':'Couldn’t confirm the built-in mic. Check the selection.');
+    if(valid())status(info.selected.label);
   }catch(error){
-    if(!valid())return;
-    dispose(s.stream);s.stream=null;s.analyser=null;
-    if(error.name==='NotAllowedError'){
-      status('Listening only. Allow microphone access in site settings to see your pitch.');
-    }else{
-      status('Listening only. Choose a microphone or reconnect your headphones.');
-      const devices=await navigator.mediaDevices?.enumerateDevices?.().catch(()=>[]);
-      const choices=devices?.filter(d=>d.kind==='audioinput'&&d.deviceId);
-      if(valid()&&choices?.length){
-        showInputs(choices);
-        $('input').options[0].text='Choose microphone';
-        $('input').value='';
-      }
-    }
+    if(valid())listenOnly(s,'Listening only. '+micError(error),error.name!=='NotSupportedError');
   }
 }
-$('input').onchange=()=>{if(active&&$('input').value)connect(active,$('input').value)};
+
+function cancelSetup(){
+  if(setup){
+    dispose(setup.stream);
+    clearTimeout(setup.timeout);
+    setup=null;
+  }
+  $('start').disabled=false;
+  $('setup').hidden=true;
+  $('confirm').hidden=true;
+}
+$('setup').onclick=()=>{
+  stop('Disconnect headphones and external mics before allowing access.');
+  $('confirm').hidden=false;
+  $('confirm').focus({preventScroll:true});
+};
+$('confirm').onclick=async()=>{
+  if(active||setup)return;
+  const task=setup={};
+  const valid=()=>setup===task;
+  $('confirm').hidden=true;
+  $('start').disabled=true;
+  status('Allow microphone access. Keep headphones disconnected.');
+  task.timeout=setTimeout(()=>{
+    if(valid())stop('Setup timed out. Tap Start to try again.');
+  },30000);
+  try{
+    const id=await setupMicrophone(navigator.mediaDevices,valid,stream=>task.stream=stream);
+    if(!valid())return;
+    remember(id);
+    stop('Reconnect your headphones, then tap Start.');
+  }catch(error){
+    if(!valid())return;
+    stop(micError(error));
+    $('setup').hidden=false;
+  }
+};
 async function start(){
   if(active){stop();return}
+  if(setup)return;
+  cancelSetup();
   clearTimeout(pitchTimer);cue();
   let s;
   try{
@@ -189,11 +237,11 @@ async function start(){
 }
 $('start').onclick=start;
 window.addEventListener('keydown',e=>{
-  if(e.key==='Escape'&&active)stop();
+  if(e.key==='Escape'&&(active||setup||!$('confirm').hidden))stop();
   if(e.code==='Space'&&!e.repeat&&e.target===document.body){e.preventDefault();start()}
 });
 window.addEventListener('pagehide',()=>stop());
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)stop()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&(active||setup))stop()});
 new ResizeObserver(()=>{if(!active)draw($('trace'),practice,0,[],false)}).observe($('trace'));
 document.fonts.ready.then(()=>{if(!active)draw($('trace'),practice,0,[],false)});
 update();

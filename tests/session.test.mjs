@@ -8,23 +8,48 @@ function audio(id,label){
   return {getAudioTracks:()=>[track],getTracks:()=>[track],get ended(){return ended}};
 }
 const inputs=[{deviceId:'air',label:'AirPods',kind:'audioinput'},{deviceId:'local',label:'iPhone Microphone',kind:'audioinput'}];
-test('permission reveals phone input, default headset released and requested input checked',async()=>{
-  const first=audio('air','AirPods'),next=audio('local','iPhone Microphone');
-  let unlocked=false;
-  const md={enumerateDevices:async()=>unlocked?inputs:[],getUserMedia:async options=>{unlocked=true;return options.audio.deviceId?.exact==='local'?next:first}};
-  const result=await microphone(md,'',()=>true);
-  assert.equal(result.stream,next);assert.ok(first.ended);assert.ok(result.confirmed);
-  dispose(result.stream);assert.ok(next.ended);
+function media(list,open){
+  return {getSupportedConstraints:()=>({deviceId:true}),enumerateDevices:async()=>list,getUserMedia:open};
+}
+test('hidden labels, headset-only lists, aliases and unknown devices never trigger capture',async()=>{
+  for(const list of [[],[inputs[0]],[{...inputs[1],label:''}],
+    [{...inputs[1],deviceId:'default'}],[{...inputs[1],label:'Headset with Built-in Microphone'}],
+    [{...inputs[1],label:'Unknown microphone'}],[{...inputs[1],label:'Default - MacBook Pro Microphone'}]]){
+    let opens=0;
+    await assert.rejects(microphone(media(list,async()=>{opens++;return audio('air','AirPods')}),'',()=>true));
+    assert.equal(opens,0);
+  }
 });
-test('a browser that ignores a specific microphone cannot be reported as built-in',async()=>{
-  const a=audio('air','AirPods');
-  await assert.rejects(microphone({enumerateDevices:async()=>inputs,getUserMedia:async()=>a},'local',()=>true));
-  assert.ok(a.ended);
+test('a remembered ID never overrides contrary devices or unsupported constraints',async()=>{
+  let opens=0;
+  const open=async()=>{opens++;return audio('air','AirPods')};
+  await assert.rejects(microphone(media([inputs[0]],open),'air',()=>true));
+  await assert.rejects(microphone({...media(inputs,open),getSupportedConstraints:()=>({})},'',()=>true));
+  assert.equal(opens,0);
+});
+test('only the exact local input is requested, even with a headset default or stale preference',async()=>{
+  for(const saved of ['', 'air', 'default']){
+    const requests=[];
+    const local=audio('local','iPhone Microphone');
+    const md=media(inputs,async opts=>{requests.push(opts.audio.deviceId);return local});
+    const result=await microphone(md,saved,()=>true);
+    assert.deepEqual(requests,[{exact:'local'}]);
+    assert.equal(result.selected.deviceId,'local');
+    dispose(result.stream);assert.ok(local.ended);
+  }
+});
+test('an ignored constraint, conflicting label, missing identity or ended track is released',async()=>{
+  for(const a of [audio('air','AirPods'),audio('local','AirPods'),audio('default','iPhone Microphone'),audio('',''),audio('local','iPhone Microphone')]){
+    if(a.getAudioTracks()[0].getSettings().deviceId==='local'&&a.getAudioTracks()[0].label==='iPhone Microphone')a.getAudioTracks()[0].readyState='ended';
+    let opens=0;
+    await assert.rejects(microphone(media(inputs,async()=>{opens++;return a}),'',()=>true));
+    assert.equal(opens,1);assert.ok(a.ended);
+  }
 });
 test('a late grant cannot reopen the microphone after stop',async()=>{
   let valid=true;
   const a=audio('local','iPhone Microphone');
-  await assert.rejects(microphone({getUserMedia:async()=>{valid=false;return a},enumerateDevices:async()=>inputs},'',()=>valid));
+  await assert.rejects(microphone(media(inputs,async()=>{valid=false;return a}),'',()=>valid));
   assert.ok(a.ended);
 });
 test('a long session retains only visible samples, holes and octaves break the match',()=>{
@@ -39,24 +64,29 @@ test('Stop releases the stream even when device enumeration hangs',async()=>{
   let resolve,held,active=true;
   const a=audio('local','iPhone Microphone');
   let unlocked=false;
-  const md={getUserMedia:async()=>{unlocked=true;return a},enumerateDevices:()=>unlocked?new Promise(r=>resolve=r):Promise.resolve([])};
+  const md={...media(inputs,async()=>{unlocked=true;return a}),enumerateDevices:()=>unlocked?new Promise(r=>resolve=r):Promise.resolve(inputs)};
   const promise=microphone(md,'',()=>active,s=>held=s);
   await new Promise(r=>setImmediate(r));
   active=false;dispose(held);
   assert.ok(a.ended);
   resolve(inputs);await assert.rejects(promise);
 });
-test('no device identity is better than showing a guessed mic',async()=>{
-  const stream=audio('','');
-  const r=await microphone({getUserMedia:async()=>stream,enumerateDevices:async()=>[inputs[0]]},'',()=>true);
-  assert.ok(!r.selected&&!r.confirmed);
-  dispose(stream);
+test('a remembered device can be requested exactly when names are hidden and must be verified again',async()=>{
+  const local=audio('local','iPhone Microphone');
+  const requests=[];
+  const md=media([],async opts=>{requests.push(opts.audio.deviceId);return local});
+  md.enumerateDevices=async()=>requests.length?inputs:[];
+  const result=await microphone(md,'local',()=>true);
+  assert.equal(result.selected.deviceId,'local');
+  assert.deepEqual(requests,[{exact:'local'}]);
+  dispose(result.stream);
 });
-test('a disconnected input cannot start a session',async()=>{
-  const stream=audio('local','iPhone Microphone');
-  stream.getAudioTracks()[0].readyState='ended';
-  await assert.rejects(microphone({getUserMedia:async()=>stream,enumerateDevices:async()=>inputs},'',()=>true));
-  assert.ok(stream.ended);
+test('a failed exact request never retries a fallback',async()=>{
+  const requests=[];
+  await assert.rejects(microphone(media(inputs,async opts=>{
+    requests.push(opts.audio.deviceId);throw new DOMException('missing','OverconstrainedError');
+  }),'',()=>true));
+  assert.deepEqual(requests,[{exact:'local'}]);
 });
 import {watchInterruption} from '../public/input.mjs';
 test('a recovered or stale interruption never stops the new session',async()=>{
@@ -66,12 +96,50 @@ test('a recovered or stale interruption never stops the new session',async()=>{
   track.muted=true;track.onmute();track.muted=false;track.onunmute();
   await tick();assert.equal(stops,0);
   ctx.state='interrupted';ctx.onstatechange();await tick();assert.equal(stops,1);
-  valid=false;track.onended();assert.equal(stops,1);
+  valid=false;track.onmute();await tick();assert.equal(stops,1);
 });
-test('when labels are already visible, never open a headset before the built-in mic',async()=>{
- const requests=[];
- const local=audio('local','iPhone Microphone');
- const md={enumerateDevices:async()=>inputs,getUserMedia:async opts=>{requests.push(opts.audio.deviceId?.exact);return local}};
- const result=await microphone(md,'',()=>true);
- assert.deepEqual(requests,['local']);assert.ok(result.confirmed);dispose(result.stream);
+
+import {setupMicrophone,watchInput} from '../public/input.mjs';
+test('disconnected setup closes its permission stream and returns only the local ID',async()=>{
+  let unlocked=false;
+  const local=audio('local','iPhone Microphone');
+  const md=media([],async()=>{unlocked=true;return local});
+  md.enumerateDevices=async()=>unlocked?[inputs[1]]:[];
+  const id=await setupMicrophone(md,()=>true,()=>{});
+  assert.equal(id,'local');assert.ok(local.ended);
+});
+test('setup rejects a visible headset before permission and disposes an unexpected one immediately',async()=>{
+  let calls=0;
+  const air=audio('air','AirPods');
+  const open=async()=>{calls++;return air};
+  for(const kind of ['audioinput','audiooutput']){
+    await assert.rejects(setupMicrophone(media([{...inputs[0],kind}],open),()=>true,()=>{}));
+    assert.equal(calls,0);
+  }
+  await assert.rejects(setupMicrophone(media([],open),()=>true,()=>{}));
+  assert.ok(air.ended);
+});
+test('device removal disconnects the mic, a stale listener cannot affect a new practice',async()=>{
+  const md=new EventTarget();
+  let list=inputs,losses=0;
+  md.enumerateDevices=async()=>list;
+  const a=audio('local','iPhone Microphone');
+  const remove=watchInput(md,a.getAudioTracks()[0],inputs[1],()=>{losses++;dispose(a)});
+  const change=async()=>{md.dispatchEvent(new Event('devicechange'));await new Promise(r=>setImmediate(r))};
+  await change();assert.equal(losses,0);
+  list=[inputs[0]];
+  await change();assert.equal(losses,1);assert.ok(a.ended);
+  remove();
+  await change();assert.equal(losses,1);
+});
+
+test('setup resolves a default Mac label to a separate physical ID and never saves the alias',async()=>{
+  const device={kind:'audioinput',deviceId:'mac',label:'MacBook Pro Microphone (Built-in)'};
+  const alias={...device,deviceId:'default',label:'Default - '+device.label};
+  const local=audio('default',alias.label);
+  let permission=false;
+  const md=media([],async()=>{permission=true;return local});
+  md.enumerateDevices=async()=>permission?[alias,device]:[];
+  assert.equal(await setupMicrophone(md,()=>true,()=>{}),'mac');
+  assert.ok(local.ended);
 });

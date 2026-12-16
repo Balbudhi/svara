@@ -40,13 +40,13 @@ main {
   grid-template-rows: auto minmax(180px, 1fr) auto auto auto;
   container-type: inline-size;
 }
-header, nav, .transport, footer, label, .help {
+header, nav, .transport, footer, .help {
   display: flex;
   align-items: center;
   justify-content: center;
 }
 header { position: relative }
-button, select {
+button {
   color: inherit;
   font: inherit;
   background: transparent;
@@ -55,8 +55,8 @@ button, select {
   min-height: 44px;
   min-width: 44px;
   cursor: pointer;
+  position: relative;
 }
-button { position: relative }
 button:disabled { opacity: .38; cursor: default }
 button:active:not(:disabled) { opacity: .72 }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
@@ -165,10 +165,11 @@ footer {
 }
 #status { margin: 0; max-width: 38em; text-wrap: balance }
 #status:not(:empty) { padding-top: 6px }
-label { gap: 6px }
-label[hidden] { display: none }
-select { max-width: min(72vw, 330px); text-overflow: ellipsis }
-option { background: var(--bg) }
+footer button {
+  text-decoration: underline;
+  text-underline-offset: .22em;
+  color: var(--ink);
+}
 article { max-width: 64ch; padding: 44px 22px 80px; margin: auto; font: 500 1.3rem/1.5 var(--serif) }
 article h1, article h2 { font-size: 1.65em; font-weight: 600; line-height: 1.15; margin: 1.1em 0 .4em }
 article p { margin: 0 0 .9em }
@@ -203,7 +204,7 @@ article > a { font: .875rem/1.4 Inter, sans-serif }
   #start { min-height: 44px; min-width: 96px; font-size: 1.25rem }
   footer { min-height: 44px; flex-direction: row; gap: 10px; font-size: .75rem }
   #status:not(:empty) { padding: 0 }
-  select { max-width: 36vw }
+  footer button { flex-shrink: 0; max-width: 44% }
 }
 
 /* Let enlarged type wrap by half-octaves before the syllables touch. */
