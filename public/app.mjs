@@ -1,72 +1,13 @@
-import {render,plan,syllables,rate} from './music.mjs';
+import {render,rate} from './music.mjs';
 import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=5';
-import {bindHeadphones,headphonesSelected} from './output.mjs?v=5';
+import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=6';
 import {draw,sampleHistory,holdCue} from './trace.mjs?v=3';
 
-const $=id=>document.getElementById(id);
-const groups={hold:'Hold',slide:'Glide',turn:'Turn',scales:'Scales'};
-const scales={north:'Bilāval',south:'Māyāmāḷavagauḷa',major:'Major'};
-const turns={turn:'Up',dip:'Down',wave:'Double'};
-const state={group:'hold',hold:0,slide:1,turn:'turn',scales:'north',root:150};
-let practice=plan('hold',0),active=null,bank;
-const status=text=>{$('status').textContent=text};
-let pitchTimer;
-function cue(text=''){
-  const el=$('cue');
-  if(el.textContent!==text)el.textContent=text;
-}
-function choices(id,entries,current,change){
-  const nav=$(id);
-  nav.replaceChildren(...Object.entries(entries).map(([value,label])=>{
-    const btn=document.createElement('button');
-    btn.type='button';btn.textContent=label;
-    if(label==='Ṡa')btn.setAttribute('aria-label','High Sa');
-    btn.setAttribute('aria-pressed',String(value===String(current)));
-    btn.onclick=()=>{
-      if(btn.getAttribute('aria-pressed')==='true')return;
-      change(value);
-      nav.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
-      update();
-    };
-    return btn;
-  }));
-}
-function noteChoices(){
-  const g=state.group;
-  $('notes').className=['turn','scales'].includes(g)?'options':'';
-  const items=g==='turn'?turns:g==='scales'?scales:{...syllables};
-  if(g==='slide')delete items[0];
-  $('trace').classList.toggle('hold',g==='hold');
-  $('notes').setAttribute('aria-label',g==='slide'?'Glide from Sa to this note and back':g==='turn'?'Turn shape':g==='scales'?'Scale':'Hold this note');
-  choices('notes',items,state[g],v=>state[g]=['hold','slide'].includes(g)?Number(v):v);
-}
-choices('modes',groups,state.group,g=>{state.group=g;noteChoices()});
-noteChoices();
-const roots=Array.from({length:23},(_,i)=>150*2**((i-10)/12));
-let key=10;
-function update(){
-  const g=state.group;
-  state.root=roots[key];
-  practice=plan(g==='scales'?state.scales:g==='turn'?state.turn:g,g==='turn'?1:state[g]);
-  clearTimeout(pitchTimer);cue();
-  $('down').disabled=key===0;$('up').disabled=key===roots.length-1;
-  if(active?.ready)play(active);
-  else draw($('trace'),practice,0,[],false);
-}
-function shiftPitch(step){
-  if(!roots[key+step])return;
-  key+=step;
-  update();
-  if(!active){
-    const distance=Math.abs(key-10);
-    cue(!distance?'Starting pitch':distance+(distance===1?' step ':' steps ')+(key>10?'higher':'lower'));
-    pitchTimer=setTimeout(()=>cue(),1400);
-  }
-}
-$('down').onclick=()=>shiftPitch(-1);
-$('up').onclick=()=>shiftPitch(1);
+import {$,state,practice,controls,resetCue,cue,status} from './controls.mjs?v=6';
+
+let active=null,bank;
 function stop(message=''){
-  clearTimeout(pitchTimer);cue();
+  resetCue();
   const old=active;
   active=null;
   if(old){
@@ -89,7 +30,7 @@ function play(s){
   const source=ctx.createBufferSource();
   source.buffer=buffer;source.loop=true;source.loopStart=loop/rate;source.loopEnd=buffer.duration;
   const gain=ctx.createGain();
-  source.connect(gain).connect(ctx.destination);
+  source.connect(gain).connect(s.route?.destination||ctx.destination);
   const when=ctx.currentTime+.016;
   gain.gain.setValueAtTime(0,when);
   gain.gain.linearRampToValueAtTime(.78,when+.025);
@@ -156,7 +97,7 @@ async function connect(s){
   status('Connecting microphone…');
   try{
     const md=navigator.mediaDevices;
-    const info=await microphone(md,savedId,valid,stream=>s.stream=stream,s.route?.input.deviceId);
+    const info=await microphone(md,savedId,valid,stream=>s.stream=stream,s.route?.input?.deviceId);
     if(!valid()){dispose(info.stream);return}
     const {ctx}=s;
     const mic=ctx.createMediaStreamSource(info.stream);
@@ -174,7 +115,10 @@ async function connect(s){
     if(valid())status(s.route?'Mic · '+info.selected.label+'     /     Sound · '+s.route.output.label:info.selected.label);
   }catch(error){
     if(!valid())return;
-    if(s.route)stop(error.name==='Error'?error.message:micError(error));
+    if(s.route&&error.name==='NotFoundError'){
+      stop('Set up the built-in microphone before starting.');
+      $('setup').hidden=false;
+    }else if(s.route)stop(error.name==='Error'?error.message:micError(error));
     else listenOnly(s,'Listening only. '+micError(error),error.name!=='NotSupportedError');
   }
 }
@@ -219,24 +163,33 @@ async function start(){
   if(active){stop();return}
   if(setup)return;
   cancelSetup();
-  clearTimeout(pitchTimer);cue();
+  resetCue();
   let s;
   try{
     const ctx=new AudioContext({latencyHint:'interactive'});
     s=active={ctx,ticket:0,history:[]};
     $('start').classList.add('active');$('start').firstElementChild.textContent='Stop';
     status('Preparing voice…');
+    const md=navigator.mediaDevices;
+    const explicit=location.hash==='#headphones';
+    const pick=explicit&&!ctx.setSinkId&&md?.selectAudioOutput&&typeof Audio.prototype.setSinkId==='function';
+    if(explicit&&!ctx.setSinkId&&!pick){
+      stop('Choose headphones in Sound settings, then use the main practice page.');
+      return;
+    }
     const resume=ctx.resume();
     const load=bank||fetch('./voice.pcm').then(async r=>{
       if(!r.ok)throw Error('Missing voice');
       return new Int16Array(await r.arrayBuffer());
     });
     navigator.wakeLock?.request('screen').then(w=>{if(active===s)s.wake=w;else w.release()}).catch(()=>{});
-    const [,data]=await Promise.all([resume,load]);
+    let lastOutput;
+    try{lastOutput=localStorage.getItem('svara.output')}catch{}
+    const selecting=pick?md.selectAudioOutput(lastOutput?{deviceId:lastOutput}:{}):null;
+    const [,data,selected]=await Promise.all([resume,load,selecting]);
     if(active!==s)return;
     bank=data;
-    const md=navigator.mediaDevices;
-    let headphones=location.hash==='#headphones';
+    let headphones=explicit;
     if(!headphones&&ctx.setSinkId&&navigator.platform==='MacIntel'&&navigator.maxTouchPoints===0){
       const devices=await md?.enumerateDevices?.().catch(()=>[]);
       if(active!==s)return;
@@ -245,7 +198,9 @@ async function start(){
     if(headphones){
       status('Connecting headphones…');
       try{
-        const route=await bindHeadphones(ctx,md,()=>active===s,stop);
+        const route=selected?await bindPlayer(ctx,md,selected,()=>active===s,stop)
+          :await bindHeadphones(ctx,md,()=>active===s,stop);
+        if(selected&&active===s)try{localStorage.setItem('svara.output',selected.deviceId)}catch{}
         if(active!==s){route.close();return}
         s.route=route;
         await connect(s);
@@ -259,7 +214,7 @@ async function start(){
     play(s);frame(s);
     if(!headphones)connect(s);
   }catch(e){
-    if(!s||active===s)stop('Sound unavailable. Check your connection and tap Start.');
+    if(!s||active===s)stop(e.name==='NotAllowedError'?'Choose a playback device to start.':'Sound unavailable. Check your connection and tap Start.');
   }
 }
 $('start').onclick=start;
@@ -272,4 +227,7 @@ window.addEventListener('pagehide',()=>stop());
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&(active||setup))stop()});
 new ResizeObserver(()=>{if(!active)draw($('trace'),practice,0,[],false)}).observe($('trace'));
 document.fonts.ready.then(()=>{if(!active)draw($('trace'),practice,0,[],false)});
-update();
+controls(()=>{
+  if(active?.ready)play(active);
+  else draw($('trace'),practice,0,[],false);
+},()=>!!active);

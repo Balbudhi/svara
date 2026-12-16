@@ -84,3 +84,32 @@ test('a renamed Bluetooth default binds to its physical output, never its paired
   assert.equal(chooseHeadphones(list),renamed);
   assert.ok(!chooseHeadphones([system,mic,speakers,input]));
 });
+
+import {bindPlayer} from '../public/output.mjs';
+test('Zen player sends the guide to the chosen renamed output, releases it on removal',async()=>{
+  const device={kind:'audiooutput',deviceId:'selected',label:'My pair'};
+  const md=new EventTarget(),player=new EventTarget();
+  let devices=[device],loss=0;
+  md.enumerateDevices=async()=>devices;
+  const stream={getTracks:()=>[]};
+  const ctx={createMediaStreamDestination:()=>({stream})};
+  player.setSinkId=async id=>{player.sinkId=id};
+  player.play=async()=>{assert.equal(player.sinkId,'selected');assert.equal(player.srcObject,stream)};
+  player.pause=()=>{player.paused=true};
+  const route=await bindPlayer(ctx,md,device,()=>true,()=>loss++,player);
+  assert.equal(route.destination.stream,stream);
+  await route.check();
+  devices=[];
+  md.dispatchEvent(new Event('devicechange'));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(loss,1);assert.equal(player.srcObject,null);assert.ok(player.paused);
+  route.close();
+});
+test('player never starts a refused, default, speaker or hands-free route',async()=>{
+  for(const device of [speakers,alias,handsFree,headset,earbuds]){
+    let plays=0;
+    const player={setSinkId:async()=>{},pause(){},play(){plays++}};
+    await assert.rejects(bindPlayer({createMediaStreamDestination:()=>({stream:{getTracks:()=>[]}})},new EventTarget(),device,()=>true,()=>{},player));
+    assert.equal(plays,0);
+  }
+});
