@@ -1,11 +1,18 @@
-import {render,rate} from './music.mjs?v=7';
+import {SongLoader} from './song-loader.mjs?v=10';
+import {guide} from './music.mjs?v=10';
 import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=5';
 import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=6';
-import {draw,sampleHistory} from './trace.mjs?v=9';
+import {draw,sampleHistory} from './trace.mjs?v=10';
 
-import {$,state,practice,controls,resetCue,status} from './controls.mjs?v=6';
+import {$,state,practice,controls,resetCue,status,lyrics} from './controls.mjs?v=10';
 
 let active=null,bank;
+const recordings={};
+async function pcm(file){
+  const r=await fetch('./'+file+'.pcm');
+  if(!r.ok)throw Error('Guide unavailable');
+  return new Int16Array(await r.arrayBuffer());
+}
 function stop(message=''){
   resetCue();
   const old=active;
@@ -15,44 +22,83 @@ function stop(message=''){
     old.wake?.release().catch(()=>{});
     old.route?.close();
     releaseMic(old);
+    old.loader.cancel();
     old.source?.stop();
     old.ctx.close().catch(()=>{});
   }
   cancelSetup();
+  $('notes').removeAttribute('aria-busy');
   $('start').classList.remove('active');$('start').firstElementChild.textContent='Start';
-  status(message);draw($('trace'),practice,0,[],false);
+  status(message);lyrics(state.position,false);draw($('trace'),practice,state.position,[],false);
 }
-function play(s){
+// Only Song loads the full lossless recording. Cancel pending downloads
+// on Stop or mode changes and ignore any late decode from a previous choice.
+async function play(s){
   const {ctx}=s;
-  const {samples,loop,offset=0}=render(bank,practice,state.root);
-  const buffer=ctx.createBuffer(1,samples.length,rate);
-  buffer.copyToChannel(samples,0);
+  const revision=s.revision=(s.revision||0)+1;
+  let buffer,offset,loop;
+  const position=state.position;
+  if(practice.sections){
+    if(!s.song){
+      s.waiting=true;
+      if(s.source){
+        s.gain.gain.cancelScheduledValues(ctx.currentTime);
+        s.gain.gain.setTargetAtTime(0,ctx.currentTime,.009);
+        s.source.stop(ctx.currentTime+.05);
+        s.source=null;
+      }
+      s.history=[];
+      draw($('trace'),practice,position,[],false);
+      $('notes').setAttribute('aria-busy','true');
+      try{
+        const song=await s.loader.load(practice.duration);
+        if(!song||active!==s||revision!==s.revision)return;
+        s.song=song;
+      }catch(error){
+        if(active===s&&revision===s.revision)stop(error.message);
+        return;
+      }
+    }
+    buffer=s.song;loop=0;offset=position;
+  }else{
+    if(s.waiting)s.loader.cancel();
+    const ref=guide(bank,practice,state.root,recordings[practice.mode],state.echo);
+    buffer=ctx.createBuffer(1,ref.samples.length,ref.rate);
+    buffer.copyToChannel(ref.samples,0);
+    loop=ref.loop/ref.rate;offset=ref.offset/ref.rate;
+  }
+  $('notes').removeAttribute('aria-busy');
   const source=ctx.createBufferSource();
-  source.buffer=buffer;source.loop=true;source.loopStart=loop/rate;source.loopEnd=buffer.duration;
+  source.buffer=buffer;source.loop=true;source.loopStart=loop;source.loopEnd=buffer.duration;
   const gain=ctx.createGain();
   source.connect(gain).connect(s.route?.destination||ctx.destination);
   const when=ctx.currentTime+.016;
   gain.gain.setValueAtTime(0,when);
   gain.gain.linearRampToValueAtTime(.78,when+.025);
-  source.start(when,offset/rate);
+  source.start(when,offset);
   if(s.source){
     s.gain.gain.cancelScheduledValues(when);
     s.gain.gain.setValueAtTime(s.gain.gain.value,when);
     s.gain.gain.linearRampToValueAtTime(0,when+.035);
     s.source.stop(when+.04);
   }
-  Object.assign(s,{source,gain,when,history:[],last:-1});
+  Object.assign(s,{source,gain,when,position,waiting:false,history:[],last:position});
+}
+function switchGuide(s){
+  play(s).catch(()=>{if(active===s)stop('Sound unavailable. Tap Start to retry.')});
 }
 function frame(s){
   if(active!==s)return;
   const {ctx}=s;
+  if(s.waiting){s.frame=requestAnimationFrame(()=>frame(s));return}
   const stamp=ctx.getOutputTimestamp?.();
   const clock=stamp?.contextTime>0?stamp.contextTime:ctx.currentTime-(ctx.outputLatency||0);
-  const time=Math.max(0,clock-s.when);
-  if(s.analyser&&time-s.last>=.012){
+  const time=s.position+Math.max(0,clock-s.when);
+  if(s.analyser&&time-s.position>=.05&&time-s.last>=.012){
     s.analyser.getFloatTimeDomainData(s.data);
     sampleHistory(s,time,ctx.sampleRate,practice,state.root);
   }
+  lyrics(time,true);
   draw($('trace'),practice,time,s.history,true);
   s.frame=requestAnimationFrame(()=>frame(s));
 }
@@ -166,9 +212,9 @@ async function start(){
   let s;
   try{
     const ctx=new AudioContext({latencyHint:'interactive'});
-    s=active={ctx,ticket:0,history:[]};
+    s=active={ctx,loader:new SongLoader(ctx),ticket:0,history:[]};
     $('start').classList.add('active');$('start').firstElementChild.textContent='Stop';
-    status('Preparing voice…');
+    status('Preparing sound…');
     const md=navigator.mediaDevices;
     const explicit=location.hash==='#headphones';
     const pick=explicit&&!ctx.setSinkId&&md?.selectAudioOutput&&typeof Audio.prototype.setSinkId==='function';
@@ -177,9 +223,9 @@ async function start(){
       return;
     }
     const resume=ctx.resume();
-    const load=bank||fetch('./guide.pcm').then(async r=>{
-      if(!r.ok)throw Error('Missing voice');
-      return new Int16Array(await r.arrayBuffer());
+    const load=bank||Promise.all([pcm('guide'),pcm('sargam')]).then(([strings,sargam])=>{
+      recordings.sargam=sargam;
+      return strings;
     });
     navigator.wakeLock?.request('screen').then(w=>{if(active===s)s.wake=w;else w.release()}).catch(()=>{});
     let lastOutput;
@@ -210,7 +256,7 @@ async function start(){
       }
     }
     s.ready=true;
-    play(s);frame(s);
+    switchGuide(s);frame(s);
     if(!headphones)connect(s);
   }catch(e){
     if(!s||active===s)stop(e.name==='NotAllowedError'?'Choose a playback device to start.':'Sound unavailable. Check your connection and tap Start.');
@@ -224,9 +270,9 @@ window.addEventListener('keydown',e=>{
 window.addEventListener('hashchange',()=>stop());
 window.addEventListener('pagehide',()=>stop());
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&(active||setup))stop()});
-new ResizeObserver(()=>{if(!active)draw($('trace'),practice,0,[],false)}).observe($('trace'));
-document.fonts.ready.then(()=>{if(!active)draw($('trace'),practice,0,[],false)});
+new ResizeObserver(()=>{if(!active)draw($('trace'),practice,state.position,[],false)}).observe($('trace'));
+document.fonts.ready.then(()=>{if(!active)draw($('trace'),practice,state.position,[],false)});
 controls(()=>{
-  if(active?.ready)play(active);
-  else draw($('trace'),practice,0,[],false);
+  if(active?.ready)switchGuide(active);
+  else draw($('trace'),practice,state.position,[],false);
 },()=>!!active);

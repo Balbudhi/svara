@@ -1,6 +1,6 @@
 # svara · स्वर
 
-A continuous, voice-led singing exercise for https://svara.eeshan.xyz. Sound and microphone analysis run together in the browser. No signup, saved microphone audio, analytics or uploads.
+A continuous singing exercise for https://svara.eeshan.xyz. Sound and microphone analysis run together in the browser. No signup, saved microphone audio, analytics or uploads.
 
 ## Practice contract
 
@@ -16,7 +16,7 @@ The [headphone practice link](https://svara.eeshan.xyz/#headphones) selects an o
 
 If the browser hides all input labels and no verified ID is available, leave capture off. A separate setup action stops playback. Only after the user confirms physical disconnection of headphones and external mics may setup request microphone permission without an ID. Reject known external routes, release the temporary stream before prompting reconnection and remember only the browser's local device ID. Setup does not feed the analyser. A browser may hide routing changes or change the Bluetooth profile on its own. Check physical input and output separately.
 
-One uninterrupted note has a sung onset and a sustained acoustic string with no repeated consonant. A movement repeats without countdowns, take boundaries or scores. Pitch in cents is relative to movable Sa. The same periodic function drives reference synthesis and the drawn target. The singer trace must have no dependence on the target. Preserve out-of-tune motion, gaps, register and unvoiced sections. Time scrolls past a fixed cursor. A sustained match changes thickness and colour, then fades. Keep a bounded recent trace in memory. Stop, interruption or page exit releases the input, sound and wake lock. Ignore stale permission and switch results.
+A held note uses acoustic strings throughout. The singing exercises keep the full human voice. A movement repeats without countdowns, take boundaries or scores. Pitch in cents is relative to movable Sa. The same periodic function drives reference synthesis and the drawn target. The singer trace must have no dependence on the target. Preserve out-of-tune motion, gaps, register and unvoiced sections. Time scrolls past a fixed cursor. A sustained match changes thickness and colour, then fades. Keep a bounded recent trace in memory. Stop, interruption or page exit releases the input, sound and wake lock. Ignore stale permission and switch results.
 
 Test the phrase generator and signal detector with independent pitches, human audio, gaps, drift and rendering across seams. Test microphone routing including hidden labels, Bluetooth defaults and cancellation. Then connect the engine to the screen, check narrow and desktop layouts, validate the public asset set and use the repository Pages workflow. Verify DNS, HTTPS, shipped files, audio decoding and live interactions. Test physical routing on each actual device separately.
 
@@ -26,8 +26,8 @@ Serve public/ at localhost or over HTTPS. Run `node --test tests/*.test.mjs`. Th
 
 To rebuild public/guide.pcm, save the credited Freesound HQ MP3 previews as fs<ID>.mp3 in a private source folder. Use IDs 412456 and 223580 for the voices and 153263 and 155272 for the acoustic tanpuras. The preview URLs use https://cdn.freesound.org/previews/ followed by the first three digits, a slash and the sound ID with its account suffix. The suffixes in that order are _7941442-hq.mp3, _2065570-hq.mp3, _1859932-hq.mp3 and _1859932-hq.mp3. Run `python3 tools/guide.py /path/to/previews` with NumPy, SciPy, praat-parselmouth and ffmpeg. This verifies the original file digests. See the [credits](public/credits.html) for recording details and licenses. Keep voice.pcm for already cached older clients.
 
-## Acoustic guide
+## Acoustic guide and singing
 
-Use the same rendered PCM on the website and offline Mac. A short sung syllable introduces a held pitch, then recorded tanpura resonance carries it continuously. The main string follows the visible pitch even on turns and slides. Keep a quieter tonic behind movement. Scale syllables should overlap a ringing accompaniment. The accompaniment is an exercise arranged from samples, not a recording of traditional melodic tanpura playing.
+Hold, Glide, Turn and scales use filtered acoustic strings over a quiet drone. This is a melodic arrangement, not a conventional tanpura performance. The legacy attacks are never read. Rebuild the sung practice phrase with `python3 tools/sargam.py /path/to/previews`. Sargam alternates whole passes in Echo mode. The bhajan is a separate continuous song. See [credits](public/credits.html) for changes and attribution. Rights to the recording and lyrics remain with their owners.
 
-Verify pitch against the drawn target, distinct successive strokes, no silent joins or clipping, seamless repeated phrases and retained note names. Check the renderer and the shared samples before integrating them with both players. Microphone routing, scoring, lesson layout and controls stay unchanged.
+Song requests ram.flac only when needed. Its exact 32 kHz frame count must match the score. The 20 ms pitch series holds signed cents relative to the supplied register anchor. A null severs the guide and pitch-match evidence. Each lyrics row contains a display time, Devanagari, a pronunciation guide and word times, all in seconds. Preserve verse and finale offsets in the same clock. Selecting a verse seeks to it and playback continues through all following sections, then wraps to zero. Stop releases playback, input and any pending request. Echo applies only to the short sung scale.

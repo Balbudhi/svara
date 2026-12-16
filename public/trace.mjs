@@ -1,4 +1,4 @@
-import {cents} from './music.mjs';
+import {cents} from './music.mjs?v=10';
 import {detect} from './pitch.mjs';
 
 // The analyser buffer ends at this redraw. Read actual windows from the last
@@ -98,8 +98,8 @@ export function historyPoint(history,t,hz,root,target,phrase=false,scale=false){
   const raw=hz?1200*Math.log2(hz/root):null;
   const joined=prev?.value!=null&&raw!==null&&t>prev.t&&t-prev.t<.08&&Math.abs(prev.raw-raw)<140;
   const value=joined?raw*.72+prev.value*.28:raw;
-  const error=raw===null?null:raw-target;
-  const connected=joined&&(!scale||prev.target===target);
+  const error=raw===null||target===null?null:raw-target;
+  const connected=joined&&target!==null&&prev.target!==null&&(!scale||prev.target===target);
   const slack=connected&&prev.near?3:0;
   const near=error!==null&&Math.abs(error)<=(phrase?30:25)+slack;
   const point={t,raw,value,target,error,connected,near,locked:false};
@@ -127,12 +127,13 @@ export function draw(canvas,plan,time,history,running){
   const paint=pt=>pt.locked?match:pt.near?near:voice;
   const compact=width<540;
   const idleNote=plan.mode==='hold'&&!running;
-  const left=idleNote?9:compact?(plan.scale?54:44):64,right=width-9;
+  const wide=plan.scale||plan.pitch||plan.arcs;
+  const left=idleNote?9:compact?(wide?54:44):64,right=width-9;
   const now=width/2;
-  const seconds=plan.scale?(compact?4.5:7.4):compact?3.2:5.3;
+  const seconds=wide?(compact?4.5:7.4):compact?3.2:5.3;
   const px=(right-left)/seconds;
   const lanes=plan.lanes,span=lanes.at(-1)[0]-lanes[0][0];
-  const padding=plan.scale?70:span===0?165:125;
+  const padding=plan.pitch?160:wide?70:span===0?165:125;
   const top=17,usable=height-34;
   const y=v=>top+(padding+lanes.at(-1)[0]-v)*usable/(span+2*padding);
   const x=t=>now+(t-time)*px;
@@ -143,7 +144,7 @@ export function draw(canvas,plan,time,history,running){
     c.fillStyle=fill;c.beginPath();c.arc(x,y,r,0,2*Math.PI);c.fill();
   }
   c.lineCap='round';c.lineJoin='round';
-  const labelSize=plan.scale?Math.max(12,Math.min(compact?16:20,usable/14)):compact?20:24;
+  const labelSize=wide?Math.max(12,Math.min(compact?16:20,usable/14)):compact?20:24;
   c.textBaseline='middle';
   if(idleNote){
     c.font='500 '+Math.min(compact?56:76,height*.25)+'px Cormorant, Georgia, serif';
@@ -168,14 +169,22 @@ export function draw(canvas,plan,time,history,running){
     fade.addColorStop(at,guide+opacity);
   }
   c.strokeStyle=fade;c.lineWidth=span?2.2:1.65;c.beginPath();
-  for(let i=left;i<=right;i+=1.2)c.lineTo(i,y(cents(plan,time+(i-now)/px)));
+  let pen=false;
+  for(let i=left;i<=right;i+=1.2){
+    const note=cents(plan,time+(i-now)/px);
+    if(note===null){pen=false;continue}
+    if(pen)c.lineTo(i,y(note));else c.moveTo(i,y(note));
+    pen=true;
+  }
   c.stroke();
   if(running)line(now,top,now,height-top,color('rule'));
   const last=history.at(-1);
   const pulse=last?.centered&&time-last.t<.1;
   c.strokeStyle=pulse?near:guide;c.lineWidth=pulse?3:1.8;
-  dot(now,center,pulse?9:7,color('bg'));c.stroke();
-  if(!running)dot(now,center,2.6,guide);
+  if(predicted!==null){
+    dot(now,center,pulse?9:7,color('bg'));c.stroke();
+    if(!running)dot(now,center,2.6,guide);
+  }
   let prev=null;
   for (const pt of history){
     const xx=x(pt.t);
