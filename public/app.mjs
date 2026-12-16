@@ -1,9 +1,9 @@
 import {render,rate} from './music.mjs?v=7';
 import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=5';
 import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=6';
-import {draw,sampleHistory,holdCue} from './trace.mjs?v=3';
+import {draw,sampleHistory} from './trace.mjs?v=8';
 
-import {$,state,practice,controls,resetCue,cue,status} from './controls.mjs?v=6';
+import {$,state,practice,controls,resetCue,status} from './controls.mjs?v=6';
 
 let active=null,bank;
 function stop(message=''){
@@ -53,7 +53,6 @@ function frame(s){
     s.analyser.getFloatTimeDomainData(s.data);
     sampleHistory(s,time,ctx.sampleRate,practice,state.root);
   }
-  if(practice.mode==='hold')cue(holdCue(s.history,practice.lanes[0][0]));
   draw($('trace'),practice,time,s.history,true);
   s.frame=requestAnimationFrame(()=>frame(s));
 }
@@ -73,7 +72,7 @@ function releaseMic(s){
   dispose(s.stream);
   s.stream=s.mic=s.analyser=null;
   s.history=[];
-  cue();
+  resetCue();
 }
 function listenOnly(s,message,offerSetup=true){
   if(active!==s)return;

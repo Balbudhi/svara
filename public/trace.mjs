@@ -14,35 +14,52 @@ export function sampleHistory(session,time,rate,plan,root){
     const end=data.length-Math.round(lag*rate);
     const hz=detect(data.subarray(end-size,end),rate);
     const t=time-lag-.025;
-    const moving=Math.abs(cents(plan,t+.025)-cents(plan,t-.025))>15;
-    historyPoint(history,t,hz,root,cents(plan,t),moving);
+    historyPoint(history,t,hz,root,cents(plan,t),plan.mode!=='hold',plan.scale);
   }
   session.last=time;
 }
 
-export function historyPoint(history,t,hz,root,target,moving){
-  const prev=history.at(-1);
-  const raw=hz?1200*Math.log2(hz/root):null;
-  const joined=prev?.value!=null&&raw!==null&&t-prev.t<.08&&Math.abs(prev.raw-raw)<140;
-  const value=joined?raw*.72+prev.value*.28:raw;
-  const near=value!==null&&Math.abs(value-target)<(moving?42:25)&&Math.abs(raw-target)<65;
-  const since=joined&&near&&prev.near?prev.since:t;
-  history.push({t,raw,value,near,since,locked:near&&t-since>=(moving?.05:.12)});
-  while(history.length>1&&history[0].t<t-6)history.shift();
+// Measure raw error against the guide at each instant. Smoothing is only
+// for drawing. A straight hold and a correctly followed bend both have
+// small errors, even though the pitches of the bend vary considerably.
+function steady(history,phrase,retaining){
+  const end=history.at(-1);
+  const duration=phrase ? .26 : .40;
+  const slack=retaining?2:0;
+  if(Math.abs(end.error)>18+slack)return false;
+  let sum=0,squares=0,recent=0,count=0,recentCount=0;
+  for(let i=history.length-1;i>=0;i--){
+    const {t,error,connected}=history[i];
+    if(error===null||Math.abs(error)>22)return false;
+    count++;
+    sum+=error;
+    squares+=error*error;
+    const age=end.t-t;
+    if(age<duration/2){recent+=error;recentCount++}
+    if(age>=duration-1e-6){
+      const mean=sum/count;
+      const variance=squares/count-mean*mean;
+      const drift=recent/recentCount-(sum-recent)/(count-recentCount);
+      return Math.abs(mean)<=12+slack && variance<=(8+slack/2)**2 && Math.abs(drift)<=10+slack;
+    }
+    if(!connected)return false;
+  }
+  return false;
 }
 
-// Ignore short deviations and gaps. Moving exercises already have a changing target.
-export function holdCue(history,target){
-  const end=history.at(-1);
-  if(end?.value==null)return '';
-  const direction=Math.sign(end.value-target);
-  for(let i=history.length-1;i>=0;i--){
-    const pt=history[i];
-    if(pt.value==null||direction*(pt.value-target)<25||direction*(pt.raw-target)<25)return '';
-    if(i<history.length-1&&history[i+1].t-pt.t>.08)return '';
-    if(end.t-pt.t>=.22)return direction>0?'Sing lower':'Sing higher';
-  }
-  return '';
+export function historyPoint(history,t,hz,root,target,phrase=false,scale=false){
+  const prev=history.at(-1);
+  const raw=hz?1200*Math.log2(hz/root):null;
+  const joined=prev?.value!=null&&raw!==null&&t>prev.t&&t-prev.t<.08&&Math.abs(prev.raw-raw)<140;
+  const value=joined?raw*.72+prev.value*.28:raw;
+  const error=raw===null?null:raw-target;
+  const connected=joined&&(!scale||prev.target===target);
+  const slack=connected&&prev.near?3:0;
+  const near=error!==null&&Math.abs(error)<=(phrase?30:25)+slack;
+  const point={t,raw,value,target,error,connected,near,locked:false};
+  history.push(point);
+  point.locked=near&&steady(history,phrase,connected&&prev.locked);
+  while(history.length>1&&history[0].t<t-6)history.shift();
 }
 
 export function draw(canvas,plan,time,history,running){
@@ -57,7 +74,8 @@ export function draw(canvas,plan,time,history,running){
   c.clearRect(0,0,width,height);
   const colors=getComputedStyle(canvas);
   const color=name=>colors.getPropertyValue('--'+name).trim();
-  const guide=color('ink'),voice=color('voice'),match=color('match');
+  const guide=color('ink'),voice=color('voice'),near=color('near'),match=color('match');
+  const paint=pt=>pt.locked?match:pt.near?near:voice;
   const compact=width<540;
   const idleNote=plan.mode==='hold'&&!running;
   const left=idleNote?9:compact?(plan.scale?54:44):64,right=width-9;
@@ -112,17 +130,19 @@ export function draw(canvas,plan,time,history,running){
     const xx=x(pt.t);
     if(xx<left||pt.value===null){prev=null;continue}
     const yy=Math.min(height-4,Math.max(4,y(pt.value)));
-    const paint=pt.locked?match:voice;
     c.globalAlpha=Math.min(1,Math.max(0,(xx-left)/(now-left)*1.25));
     if(prev&&pt.t-prev.t<.085&&Math.abs(pt.value-prev.v)<230){
-      line(prev.xx,prev.yy,xx,yy,paint,pt.locked?4.6:2.6);
+      line(prev.xx,prev.yy,xx,yy,paint(pt),pt.locked?5.2:pt.near?3.6:2.6);
     }
     prev={xx,yy,t:pt.t,v:pt.value};
   }
   c.globalAlpha=1;
   if(prev&&time-prev.t<.1){
     const pt=history.at(-1);
-    if(pt.locked)dot(prev.xx,prev.yy,17,match+'33');
-    dot(prev.xx,prev.yy,pt.locked?6.5:5,pt.locked?match:voice);
+    if(pt.locked){
+      dot(prev.xx,prev.yy,12,match);
+      dot(prev.xx,prev.yy,9.5,color('bg'));
+    }
+    dot(prev.xx,prev.yy,pt.locked?6.5:pt.near?5.6:5,paint(pt));
   }
 }
