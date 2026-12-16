@@ -47,6 +47,52 @@ function steady(history,phrase,retaining){
   return false;
 }
 
+// A quiet second cue for centered, regular vibrato on held notes only.
+// Fit a sinusoid to recent errors at their recorded times. Never replace
+// measured pitch with this fit or use it to award the straight green trace.
+function centeredPulse(history,retaining=false){
+  const t=history.at(-1).t;
+  let start=history.length,sum=0,sq=0;
+  while(start>0){
+    const pt=history[--start];
+    if(pt.error===null||Math.abs(pt.error)>85)return false;
+    sum+=pt.error;sq+=pt.error*pt.error;
+    if(t-pt.t>=.8-1e-6)break;
+    if(!pt.connected)return false;
+  }
+  const n=history.length-start;
+  if(n<28||t-history[start].t<.8-1e-6)return false;
+  const mean=sum/n,variance=sq/n-mean*mean;
+  if(Math.abs(mean)>(retaining?14:12)||variance<100||variance>2304)return false;
+  let best=0,rate=0;
+  for(let f=4;f<=7;f+=.25){
+    let a=0,b=0,cos2=0,cross=0;
+    for(let i=start;i<history.length;i++){
+      const phase=2*Math.PI*f*(t-history[i].t);
+      const value=history[i].error-mean;
+      const c=Math.cos(phase),s=Math.sin(phase);
+      a+=value*c;b+=value*s;cos2+=c*c;cross+=c*s;
+    }
+    // Fraction of variation explained by a sine and cosine at this rate.
+    const sin2=n-cos2,det=cos2*sin2-cross*cross;
+    if(det<=0)continue;
+    const explained=(a*a*sin2+b*b*cos2-2*a*b*cross)/(det*n*variance);
+    if(explained>best){best=explained;rate=f}
+  }
+  if(best<(retaining ? .63 : .72))return false;
+  // Reject a drifting or uneven note even when it has a strong pulse.
+  let i=history.length-1,low=Infinity,high=-Infinity;
+  for(let cycle=1;cycle<=3;cycle++){
+    let count=0,total=0;
+    while(i>=start&&t-history[i].t<cycle/rate){
+      total+=history[i--].error;count++;
+    }
+    if(count<5)return false;
+    low=Math.min(low,total/count);high=Math.max(high,total/count);
+  }
+  return high-low<=16 && low>=-18 && high<=18;
+}
+
 export function historyPoint(history,t,hz,root,target,phrase=false,scale=false){
   const prev=history.at(-1);
   const raw=hz?1200*Math.log2(hz/root):null;
@@ -59,6 +105,9 @@ export function historyPoint(history,t,hz,root,target,phrase=false,scale=false){
   const point={t,raw,value,target,error,connected,near,locked:false};
   history.push(point);
   point.locked=near&&steady(history,phrase,connected&&prev.locked);
+  const pulse=!phrase&&!point.locked&&centeredPulse(history,prev?.centered);
+  point.pulseStart=pulse ? (prev?.pulseStart??t) : null;
+  point.centered=pulse&&t-point.pulseStart>=.10;
   while(history.length>1&&history[0].t<t-6)history.shift();
 }
 
@@ -122,8 +171,10 @@ export function draw(canvas,plan,time,history,running){
   for(let i=left;i<=right;i+=1.2)c.lineTo(i,y(cents(plan,time+(i-now)/px)));
   c.stroke();
   if(running)line(now,top,now,height-top,color('rule'));
-  c.strokeStyle=guide;c.lineWidth=1.8;
-  dot(now,center,7,color('bg'));c.stroke();
+  const last=history.at(-1);
+  const pulse=last?.centered&&time-last.t<.1;
+  c.strokeStyle=pulse?near:guide;c.lineWidth=pulse?3:1.8;
+  dot(now,center,pulse?9:7,color('bg'));c.stroke();
   if(!running)dot(now,center,2.6,guide);
   let prev=null;
   for (const pt of history){

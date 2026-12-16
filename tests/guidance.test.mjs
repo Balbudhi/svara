@@ -103,3 +103,27 @@ test('the full detector distinguishes a small natural variation from an unstable
   }
  }
 });
+
+test('a regular centered pulse can mark the target without earning straight-tone green',()=>{
+ for(const rate of [4.5,5.6,6.5]){
+  const h=trace(t=>45*Math.sin(2*Math.PI*rate*t),plan('hold',0),2);
+  assert.ok(h.filter(pt=>pt.t<.8).every(pt=>!pt.centered));
+  assert.ok(h.filter(pt=>pt.t>=1).every(pt=>pt.centered));
+  assert.ok(h.every(pt=>!pt.locked));
+  assert.ok(h.some(pt=>pt.value>40)&&h.some(pt=>pt.value< -40));
+  historyPoint(h,2.02,null,150,0);
+  assert.equal(h.at(-1).centered,false);
+ }
+});
+test('drifting, offset, irregular or slow swings do not mark a stable center',()=>{
+ for(const error of [
+  t=>32+38*Math.sin(2*Math.PI*5*t),
+  t=>40*Math.sin(2*Math.PI*2*t),
+  t=>(t-.6)*80+36*Math.sin(2*Math.PI*5*t),
+  t=>32*Math.sin(2*Math.PI*5*t)+32*Math.sin(2*Math.PI*7*t)
+ ]){
+  assert.ok(trace(error).every(pt=>!pt.centered&&!pt.locked));
+ }
+ const turn=trace(t=>38*Math.sin(2*Math.PI*5*t),plan('turn',1),2);
+ assert.ok(turn.every(pt=>!pt.centered&&!pt.locked));
+});

@@ -1,7 +1,7 @@
 import {render,rate} from './music.mjs?v=7';
 import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=5';
 import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=6';
-import {draw,sampleHistory} from './trace.mjs?v=8';
+import {draw,sampleHistory} from './trace.mjs?v=9';
 
 import {$,state,practice,controls,resetCue,status} from './controls.mjs?v=6';
 
