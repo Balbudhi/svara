@@ -65,7 +65,7 @@ export function cents(p,time){
 }
 // The bank contains nine intact sung attacks and two 15-second pairs
 // of isolated strings and full acoustic tanpura, prepared in tools/guide.py.
-const noteFrames=11200,stringFrames=15*rate,stringsStart=9*noteFrames;
+const stringFrames=15*rate,stringsStart=9*11200;
 
 function sample(bank,start,position){
   const i=Math.floor(position),f=position-i;
@@ -73,7 +73,7 @@ function sample(bank,start,position){
 }
 function stringPlayer(bank,hz,position,drone=false){
   const high=hz>190;
-  const base=stringsStart+((drone?2:0)+(high?1:0))*stringFrames;
+  const base=bank.length-4*stringFrames+((drone?2:0)+(high?1:0))*stringFrames;
   const recorded=high?235.75:138.75;
   const overlap=rate*.48,period=stringFrames-overlap-2;
   let pos=position*rate;
@@ -92,7 +92,7 @@ function stringPlayer(bank,hz,position,drone=false){
 // pitch during vocal gaps, leaving only the softer tonic sounding.
 export function render(bank,p,root){
   if(p.sections)throw Error('Use the full vocal track');
-  if(bank.length!==stringsStart+4*stringFrames||!Number.isFinite(root)||root<80||root>380)throw Error('Invalid guide or Sa');
+  if(![stringsStart+4*stringFrames,4*stringFrames].includes(bank.length)||!Number.isFinite(root)||root<80||root>380)throw Error('Invalid guide or Sa');
   const period=Math.round(rate*p.duration);
   const n=period*Math.ceil(9/p.duration);
   const loop=12800;
@@ -101,16 +101,20 @@ export function render(bank,p,root){
   const lead=stringPlayer(bank,root*2**(middle/1200),.12);
   const tonic=stringPlayer(bank,root,.17,true);
   const bed=p.pitch ? .016 : .010;
+  const held=p.mode==='hold';
+  const fixed=held?root*2**(middle/1200):0;
+  const coeff=hz=>1-Math.exp(-2*Math.PI*(530+hz*2)/rate);
+  const fixedA=coeff(fixed);
   let pitch=0,env=1,warm=0,body=0;
   for(let i=0;i<samples.length;i++){
     const t=(i-loop)/rate;
-    const target=cents(p,t);
+    const target=held?middle:cents(p,t);
     if(target!==null)pitch=target;
-    const hz=root*2**(pitch/1200);
+    const hz=fixed||root*2**(pitch/1200);
     env+=((target===null?0:1)-env)*.006;
     const input=lead(hz);
     // Soften the high buzz while retaining the natural pluck envelope.
-    const a=1-Math.exp(-2*Math.PI*(530+hz*2)/rate);
+    const a=held?fixedA:coeff(hz);
     warm+=(input-warm)*a;
     body+=(warm-body)*a;
     samples[i]=(.18*warm+.82*body)*.144*env+bed*tonic(root);

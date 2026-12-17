@@ -1,4 +1,4 @@
-import {chooseInput} from './input.mjs?v=5';
+import {chooseInput} from './input.mjs?v=11';
 
 // Chrome on macOS reports the user's own name followed by “(Bluetooth)”.
 // Resolve the system alias to a concrete output and never open its paired input.

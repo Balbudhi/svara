@@ -1,4 +1,4 @@
-import {cents} from './music.mjs?v=10';
+import {cents} from './music.mjs?v=11';
 import {detect} from './pitch.mjs';
 
 // The analyser buffer ends at this redraw. Read actual windows from the last
@@ -12,7 +12,9 @@ export function sampleHistory(session,time,rate,plan,root){
   for(let i=count-1;i>=0;i--){
     const lag=i*(time-start)/count;
     const end=data.length-Math.round(lag*rate);
-    const hz=detect(data.subarray(end-size,end),rate);
+    const frame=data.subarray(end-size,end);
+    let hz=detect(frame,rate);
+    if(hz&&session.speaker?.(frame,rate,time-lag))hz=null;
     const t=time-lag-.025;
     historyPoint(history,t,hz,root,cents(plan,t),plan.mode!=='hold',plan.scale);
   }

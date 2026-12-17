@@ -1,17 +1,30 @@
-import {SongLoader} from './song-loader.mjs?v=10';
-import {guide} from './music.mjs?v=10';
-import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=5';
-import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=6';
-import {draw,sampleHistory} from './trace.mjs?v=10';
+import {reference} from './echo.mjs?v=11';
+import {decodeBank} from './assets.mjs?v=11';
+import {SongLoader} from './song-loader.mjs?v=11';
+import {guide} from './music.mjs?v=11';
+import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=11';
+import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=11';
+import {draw,sampleHistory} from './trace.mjs?v=11';
 
-import {$,state,practice,controls,resetCue,status,lyrics} from './controls.mjs?v=10';
+import {$,state,practice,controls,resetCue,status,lyrics} from './controls.mjs?v=11';
 
-let active=null,bank;
-const recordings={};
-async function pcm(file){
-  const r=await fetch('./'+file+'.pcm');
-  if(!r.ok)throw Error('Guide unavailable');
-  return new Int16Array(await r.arrayBuffer());
+let active=null;
+const assets=new Map();
+function asset(name){
+  if(!assets.has(name)){
+    const scale=name==='sargam';
+    const load=fetch('./'+name+'.flac?v=11').then(async r=>{
+      if(!r.ok)throw Error('Missing guide');
+      return decodeBank(await r.arrayBuffer(),scale?32000:16000,scale?230400:960000);
+    }).catch(async()=>{
+      // Compatibility for browsers without a FLAC decoder.
+      const r=await fetch(scale?'./sargam.pcm':'./guide.pcm');
+      if(!r.ok)throw Error('Missing guide');
+      return new Int16Array(await r.arrayBuffer());
+    }).catch(error=>{assets.delete(name);throw error});
+    assets.set(name,load);
+  }
+  return assets.get(name);
 }
 function stop(message=''){
   resetCue();
@@ -31,25 +44,28 @@ function stop(message=''){
   $('start').classList.remove('active');$('start').firstElementChild.textContent='Start';
   status(message);lyrics(state.position,false);draw($('trace'),practice,state.position,[],false);
 }
-// Only Song loads the full lossless recording. Cancel pending downloads
+// Only Song loads the full recording. Cancel pending downloads
 // on Stop or mode changes and ignore any late decode from a previous choice.
 async function play(s){
   const {ctx}=s;
   const revision=s.revision=(s.revision||0)+1;
   let buffer,offset,loop;
   const position=state.position;
+  const slow=practice.sections?!s.song:!assets.has('strings')||(practice.mode==='sargam'&&!assets.has('sargam'));
+  if(slow){
+    s.waiting=true;
+    if(s.source){
+      s.gain.gain.cancelScheduledValues(ctx.currentTime);
+      s.gain.gain.setTargetAtTime(0,ctx.currentTime,.009);
+      s.source.stop(ctx.currentTime+.05);
+      s.source=null;
+    }
+    s.history=[];
+    draw($('trace'),practice,position,[],false);
+    $('notes').setAttribute('aria-busy','true');
+  }
   if(practice.sections){
     if(!s.song){
-      s.waiting=true;
-      if(s.source){
-        s.gain.gain.cancelScheduledValues(ctx.currentTime);
-        s.gain.gain.setTargetAtTime(0,ctx.currentTime,.009);
-        s.source.stop(ctx.currentTime+.05);
-        s.source=null;
-      }
-      s.history=[];
-      draw($('trace'),practice,position,[],false);
-      $('notes').setAttribute('aria-busy','true');
       try{
         const song=await s.loader.load(practice.duration);
         if(!song||active!==s||revision!==s.revision)return;
@@ -62,7 +78,9 @@ async function play(s){
     buffer=s.song;loop=0;offset=position;
   }else{
     if(s.waiting)s.loader.cancel();
-    const ref=guide(bank,practice,state.root,recordings[practice.mode],state.echo);
+    const [bank,scale]=await Promise.all([asset('strings'),practice.mode==='sargam'?asset('sargam'):null]);
+    if(active!==s||revision!==s.revision)return;
+    const ref=guide(bank,practice,state.root,scale,state.echo);
     buffer=ctx.createBuffer(1,ref.samples.length,ref.rate);
     buffer.copyToChannel(ref.samples,0);
     loop=ref.loop/ref.rate;offset=ref.offset/ref.rate;
@@ -82,10 +100,13 @@ async function play(s){
     s.gain.gain.linearRampToValueAtTime(0,when+.035);
     s.source.stop(when+.04);
   }
-  Object.assign(s,{source,gain,when,position,waiting:false,history:[],last:position});
+  const speaker=s.headphones?null:reference(buffer.getChannelData(0),buffer.sampleRate,
+    Math.round(offset*buffer.sampleRate),Math.round(loop*buffer.sampleRate),position);
+  Object.assign(s,{source,gain,speaker,when,position,waiting:false,history:[],last:position,drawn:null});
 }
 function switchGuide(s){
-  play(s).catch(()=>{if(active===s)stop('Sound unavailable. Tap Start to retry.')});
+  const result=play(s),ticket=s.revision;
+  result.catch(()=>{if(active===s&&ticket===s.revision)stop('Sound unavailable. Tap Start to retry.')});
 }
 function frame(s){
   if(active!==s)return;
@@ -98,8 +119,11 @@ function frame(s){
     s.analyser.getFloatTimeDomainData(s.data);
     sampleHistory(s,time,ctx.sampleRate,practice,state.root);
   }
-  lyrics(time,true);
-  draw($('trace'),practice,time,s.history,true);
+  if(s.drawn==null||time-s.drawn>=.022){
+    s.drawn=time;
+    lyrics(time,true);
+    draw($('trace'),practice,time,s.history,true);
+  }
   s.frame=requestAnimationFrame(()=>frame(s));
 }
 // Keep the browser's opaque input ID on this origin only. Private browsing or
@@ -137,14 +161,18 @@ function micError(error){
 async function connect(s){
   const ticket=++s.ticket;
   const valid=()=>active===s&&ticket===s.ticket;
-  const interrupted=()=>stop('Audio paused. Check your headphones and tap Start.');
+  const interrupted=()=>stop('Audio paused. Check Sound and tap Start.');
   watchInterruption(s.ctx,null,valid,interrupted);
   status('Connecting microphone…');
   try{
     const md=navigator.mediaDevices;
-    const info=await microphone(md,savedId,valid,stream=>s.stream=stream,s.route?.input?.deviceId);
+    const info=await microphone(md,savedId,valid,stream=>s.stream=stream,s.route?.input?.deviceId,!s.headphones);
     if(!valid()){dispose(info.stream);return}
     const {ctx}=s;
+    if(!s.headphones&&info.track.getSettings?.().echoCancellation===false){
+      listenOnly(s,'Listening only. Echo cancellation unavailable.',false);
+      return;
+    }
     const mic=ctx.createMediaStreamSource(info.stream);
     const analyser=ctx.createAnalyser();
     analyser.fftSize=Math.min(32768,2**Math.ceil(Math.log2(ctx.sampleRate*.25)));
@@ -223,23 +251,18 @@ async function start(){
       return;
     }
     const resume=ctx.resume();
-    const load=bank||Promise.all([pcm('guide'),pcm('sargam')]).then(([strings,sargam])=>{
-      recordings.sargam=sargam;
-      return strings;
-    });
     navigator.wakeLock?.request('screen').then(w=>{if(active===s)s.wake=w;else w.release()}).catch(()=>{});
     let lastOutput;
     try{lastOutput=localStorage.getItem('svara.output')}catch{}
     const selecting=pick?md.selectAudioOutput(lastOutput?{deviceId:lastOutput}:{}):null;
-    const [,data,selected]=await Promise.all([resume,load,selecting]);
+    const [,selected]=await Promise.all([resume,selecting]);
     if(active!==s)return;
-    bank=data;
-    let headphones=explicit;
-    if(!headphones&&ctx.setSinkId&&navigator.platform==='MacIntel'&&navigator.maxTouchPoints===0){
-      const devices=await md?.enumerateDevices?.().catch(()=>[]);
-      if(active!==s)return;
-      headphones=headphonesSelected(devices||[]);
-    }
+
+    const mac=navigator.platform==='MacIntel'&&navigator.maxTouchPoints===0;
+    const devices=explicit?[]:await md?.enumerateDevices?.().catch(()=>[]);
+    if(active!==s)return;
+    s.headphones=explicit||headphonesSelected(devices||[]);
+    const headphones=explicit||(s.headphones&&ctx.setSinkId&&mac);
     if(headphones){
       status('Connecting headphones…');
       try{
@@ -255,7 +278,7 @@ async function start(){
         return;
       }
     }
-    s.ready=true;
+    s.ready=true;s.waiting=true;
     switchGuide(s);frame(s);
     if(!headphones)connect(s);
   }catch(e){
@@ -276,3 +299,8 @@ controls(()=>{
   if(active?.ready)switchGuide(active);
   else draw($('trace'),practice,state.position,[],false);
 },()=>!!active);
+
+// Keep playback independent of storage permission or an unavailable cache.
+if('serviceWorker' in navigator&&location.protocol==='https:'){
+  navigator.serviceWorker.register('./sw.js').catch(()=>{});
+}

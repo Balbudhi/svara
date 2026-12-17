@@ -1,4 +1,4 @@
-import {plan,syllables,modes} from './music.mjs?v=10';
+import {plan,syllables,modes} from './music.mjs?v=11';
 
 export {$,state,practice,controls,resetCue,cue,status};
 const $=id=>document.getElementById(id);

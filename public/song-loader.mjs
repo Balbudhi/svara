@@ -15,11 +15,11 @@ export class SongLoader {
     }
     return this.promise;
   }
-  async decode(duration,signal){
+  async decode(duration,signal,legacy=false){
     let bytes,audio;
     try{
       const request=this.request;
-      const res=await request('./ram.flac?v=10',{signal});
+      const res=await request(legacy?'./ram.flac?v=10':'./ram.m4a?v=11',{signal});
       if(!res.ok)throw Error();
       bytes=await res.arrayBuffer();
     }catch{
@@ -30,11 +30,14 @@ export class SongLoader {
     try{audio=await this.context.decodeAudioData(bytes)}
     catch{
       if(signal.aborted)return null;
+      if(!legacy)return this.decode(duration,signal,true);
       throw Error('This browser couldn’t decode the recording. The other exercises are available.');
     }
     if(signal.aborted)return null;
-    if(!Number.isFinite(audio.duration)||Math.abs(audio.duration-duration)>.002)
+    if(!Number.isFinite(audio.duration)||Math.abs(audio.duration-duration)>.002){
+      if(!legacy)return this.decode(duration,signal,true);
       throw Error('Song timing mismatch. Reload the page.');
+    }
     return audio;
   }
 }

@@ -30,7 +30,7 @@ const unavailable=()=>new DOMException('Built-in microphone unavailable','NotFou
 
 // Practice never probes the default. A previously verified per-origin ID can
 // survive a browser hiding all names again, but a visible list takes priority.
-export async function microphone(md,savedId,active,own=()=>{},requiredId=null){
+export async function microphone(md,savedId,active,own=()=>{},requiredId=null,speakers=false){
   ensureSupport(md);
   const list=await md.enumerateDevices();
   ensureActive(active);
@@ -38,7 +38,7 @@ export async function microphone(md,savedId,active,own=()=>{},requiredId=null){
   if(requiredId&&known?.deviceId!==requiredId)throw unavailable();
   const id=known?.deviceId||(hidden(list)&&physical(savedId)?savedId:null);
   if(!id)throw unavailable();
-  const stream=await md.getUserMedia({audio:{...micOptions,deviceId:{exact:id}},video:false});
+  const stream=await md.getUserMedia({audio:{...micOptions,echoCancellation:speakers,deviceId:{exact:id}},video:false});
   try{
     ensureActive(active);
     const [track,...extra]=stream.getAudioTracks();
