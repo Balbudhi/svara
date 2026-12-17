@@ -1,8 +1,8 @@
-import {chooseInput} from './input.mjs?v=11';
+import {chooseInput} from './input.mjs?v=12';
 
 // Chrome on macOS reports the user's own name followed by “(Bluetooth)”.
 // Resolve the system alias to a concrete output and never open its paired input.
-const headphones=/\(bluetooth\)|earbuds?|ultra open|open ear|headphones?|quietcomfort|airpods|\bqc\d+/i;
+const headphones=/\(bluetooth\)|earbuds?|ultra open|open ear|headphones?|quietcomfort|bose (?:qc|700|nc|noise cancel)|airpods|\bqc\d+/i;
 export function headphonesSelected(devices){
   return devices.some(d=>d.kind==='audiooutput'&&d.deviceId==='default'&&headphones.test(d.label));
 }

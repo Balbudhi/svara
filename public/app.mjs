@@ -1,14 +1,63 @@
-import {reference} from './echo.mjs?v=11';
-import {decodeBank} from './assets.mjs?v=11';
-import {SongLoader} from './song-loader.mjs?v=11';
-import {guide} from './music.mjs?v=11';
-import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=11';
-import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=11';
-import {draw,sampleHistory} from './trace.mjs?v=11';
+import {routeFor,callRoute,directSong} from './phone.mjs?v=12';
+import {reference} from './echo.mjs?v=12';
+import {decodeBank} from './assets.mjs?v=12';
+import {SongLoader} from './song-loader.mjs?v=12';
+import {guide} from './music.mjs?v=12';
+import {dispose,microphone,setupMicrophone,watchInput,watchInterruption} from './input.mjs?v=12';
+import {bindHeadphones,bindPlayer,headphonesSelected} from './output.mjs?v=12';
+import {draw,sampleHistory} from './trace.mjs?v=12';
 
-import {$,state,practice,controls,resetCue,status,lyrics} from './controls.mjs?v=11';
+import {$,state,practice,controls,resetCue,status,lyrics} from './controls.mjs?v=12';
 
 let active=null;
+const requested=new URLSearchParams(location.search).get('audio');
+const choices=['headphones','speaker','listen'];
+const mobile=/iPhone|iPod|iPad/.test(navigator.userAgent)||
+  (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>0);
+const phone=mobile||choices.includes(requested);
+let mode='listen';
+if(phone){
+  try{mode=localStorage.getItem('svara.phoneMode')||mode}catch{}
+  if(choices.includes(requested))mode=requested;
+  else if(location.hash==='#headphones')mode='headphones';
+  if(!choices.includes(mode))mode='listen';
+  const bar=document.createElement('nav');
+  bar.id='sound';bar.setAttribute('aria-label','Audio mode');
+  for(const [index,id] of choices.entries()){
+    const button=document.createElement('button');
+    button.type='button';button.textContent=['Headphones','Speaker','Listen only'][index];
+    button.setAttribute('aria-pressed',String(id===mode));
+    button.onclick=()=>{
+      if(mode===id)return;
+      const playing=!!active;
+      stop();
+      mode=id;
+      try{localStorage.setItem('svara.phoneMode',id)}catch{}
+      for(const b of bar.children)b.setAttribute('aria-pressed',String(b===button));
+      if(playing)start();
+    };
+    bar.append(button);
+  }
+  $('status').before(bar);
+}
+function sessionType(type){
+  if(mobile&&navigator.audioSession)try{navigator.audioSession.type=type}catch{}
+}
+function clearLoad(s){
+  clearTimeout(s.loadTimer);
+  if(active===s)$('notes').removeAttribute('aria-busy');
+}
+function loading(s){
+  clearLoad(s);
+  $('notes').setAttribute('aria-busy','true');
+  s.loadTimer=setTimeout(()=>{
+    if(active===s){
+      assets.clear();
+      stop('Sound took too long. Check your connection and tap Start.');
+    }
+  },20000);
+}
+
 const assets=new Map();
 function asset(name){
   if(!assets.has(name)){
@@ -32,12 +81,16 @@ function stop(message=''){
   active=null;
   if(old){
     cancelAnimationFrame(old.frame);
+    clearLoad(old);
+    clearInterval(old.health);
+    old.direct?.close();
     old.wake?.release().catch(()=>{});
     old.route?.close();
     releaseMic(old);
     old.loader.cancel();
     old.source?.stop();
     old.ctx.close().catch(()=>{});
+    sessionType('auto');
   }
   cancelSetup();
   $('notes').removeAttribute('aria-busy');
@@ -49,10 +102,27 @@ function stop(message=''){
 async function play(s){
   const {ctx}=s;
   const revision=s.revision=(s.revision||0)+1;
+  if(s.direct&&(!practice.sections||s.noDirect)){
+    s.direct.close();s.direct=null;
+  }
+  if(phone&&s.headphones&&practice.sections&&!s.noDirect){
+    clearLoad(s);
+    s.source?.stop();s.source=null;
+    const position=state.position;
+    s.loader.cancel();
+    if(s.direct)s.direct.seek(position);
+    else s.direct=directSong(new Audio(),position,practice.duration,()=>{
+      if(active!==s||!s.direct)return;
+      s.noDirect=true;
+      switchGuide(s);
+    });
+    Object.assign(s,{speaker:null,position,waiting:false,history:[],last:position,drawn:null});
+    return;
+  }
   let buffer,offset,loop;
   const position=state.position;
   const slow=practice.sections?!s.song:!assets.has('strings')||(practice.mode==='sargam'&&!assets.has('sargam'));
-  if(slow){
+  if(slow||s.waiting){
     s.waiting=true;
     if(s.source){
       s.gain.gain.cancelScheduledValues(ctx.currentTime);
@@ -62,7 +132,7 @@ async function play(s){
     }
     s.history=[];
     draw($('trace'),practice,position,[],false);
-    $('notes').setAttribute('aria-busy','true');
+    loading(s);
   }
   if(practice.sections){
     if(!s.song){
@@ -77,7 +147,7 @@ async function play(s){
     }
     buffer=s.song;loop=0;offset=position;
   }else{
-    if(s.waiting)s.loader.cancel();
+    s.loader.cancel();
     const [bank,scale]=await Promise.all([asset('strings'),practice.mode==='sargam'?asset('sargam'):null]);
     if(active!==s||revision!==s.revision)return;
     const ref=guide(bank,practice,state.root,scale,state.echo);
@@ -85,7 +155,7 @@ async function play(s){
     buffer.copyToChannel(ref.samples,0);
     loop=ref.loop/ref.rate;offset=ref.offset/ref.rate;
   }
-  $('notes').removeAttribute('aria-busy');
+  clearLoad(s);
   const source=ctx.createBufferSource();
   source.buffer=buffer;source.loop=true;source.loopStart=loop;source.loopEnd=buffer.duration;
   const gain=ctx.createGain();
@@ -112,10 +182,14 @@ function frame(s){
   if(active!==s)return;
   const {ctx}=s;
   if(s.waiting){s.frame=requestAnimationFrame(()=>frame(s));return}
-  const stamp=ctx.getOutputTimestamp?.();
-  const clock=stamp?.contextTime>0?stamp.contextTime:ctx.currentTime-(ctx.outputLatency||0);
-  const time=s.position+Math.max(0,clock-s.when);
-  if(s.analyser&&time-s.position>=.05&&time-s.last>=.012){
+  const stamp=s.direct?null:ctx.getOutputTimestamp?.();
+  const fallback=ctx.currentTime-(ctx.outputLatency||0);
+  const clock=stamp?.contextTime>0&&Math.abs(fallback-stamp.contextTime)<.5?stamp.contextTime:fallback;
+  const time=s.direct?s.direct.time:s.position+Math.max(0,clock-s.when);
+  if(s.direct&&(time<s.last-.1||time<s.drawn-.1)){
+    s.last=0;s.position=0;s.history=[];s.drawn=null;
+  }
+  if(s.analyser&&s.ctx.state==='running'&&time-s.position>=.05&&time-s.last>=.012){
     s.analyser.getFloatTimeDomainData(s.data);
     sampleHistory(s,time,ctx.sampleRate,practice,state.root);
   }
@@ -136,6 +210,7 @@ function remember(id){
   try{localStorage.setItem(preference,id)}catch{}
 }
 function releaseMic(s){
+  s.removeRoute?.();
   s.unwatch?.();
   s.unwatch=null;
   s.mic?.disconnect();
@@ -149,7 +224,10 @@ function listenOnly(s,message,offerSetup=true){
   if(s.route){stop('Mac microphone disconnected. Tap Start to reconnect.');return}
   s.ticket++;
   releaseMic(s);
-  watchInterruption(s.ctx,null,()=>active===s,()=>stop('Audio paused. Tap Start.'));
+  if(phone){
+    sessionType('playback');
+  }
+  else watchInterruption(s.ctx,null,()=>active===s,()=>stop('Audio paused. Tap Start.'));
   status(message);
   $('setup').hidden=!offerSetup;
 }
@@ -161,7 +239,8 @@ function micError(error){
 async function connect(s){
   const ticket=++s.ticket;
   const valid=()=>active===s&&ticket===s.ticket;
-  const interrupted=()=>stop('Audio paused. Check Sound and tap Start.');
+  const interrupted=()=>s.direct?listenOnly(s,'Microphone paused. Tap Stop and Start to retry.',false):
+    stop('Audio paused. Check Sound and tap Start.');
   watchInterruption(s.ctx,null,valid,interrupted);
   status('Connecting microphone…');
   try{
@@ -173,11 +252,28 @@ async function connect(s){
       listenOnly(s,'Listening only. Echo cancellation unavailable.',false);
       return;
     }
+    if(phone&&s.headphones){
+      const verify=async()=>{
+        if(!valid()||s.checking)return;
+        s.checking=true;
+        const devices=await md.enumerateDevices().catch(()=>[]);
+        s.checking=false;
+        if(valid()&&callRoute(ctx,devices))
+          listenOnly(s,'Call audio detected. Mic off to restore music.',false);
+      };
+      if(callRoute(ctx,[])){
+        listenOnly(s,'Call audio detected. Mic off to restore music.',false);
+        return;
+      }
+      verify();
+      md.addEventListener?.('devicechange',verify);
+      s.removeRoute=()=>md.removeEventListener?.('devicechange',verify);
+    }
     const mic=ctx.createMediaStreamSource(info.stream);
     const analyser=ctx.createAnalyser();
     analyser.fftSize=Math.min(32768,2**Math.ceil(Math.log2(ctx.sampleRate*.25)));
     mic.connect(analyser);
-    Object.assign(s,{mic,analyser,last:-1,data:new Float32Array(analyser.fftSize)});
+    Object.assign(s,{mic,analyser,last:s.direct?.time??s.position??0,data:new Float32Array(analyser.fftSize)});
     remember(info.selected.deviceId);
     s.unwatch=watchInput(md,info.track,info.selected,()=>{
       if(valid())listenOnly(s,'Listening only. The built-in mic disconnected.');
@@ -239,19 +335,49 @@ async function start(){
   resetCue();
   let s;
   try{
+    const route=phone?routeFor(mode):null;
+    sessionType(route?.capture?'auto':'playback');
     const ctx=new AudioContext({latencyHint:'interactive'});
     s=active={ctx,loader:new SongLoader(ctx),ticket:0,history:[]};
     $('start').classList.add('active');$('start').firstElementChild.textContent='Stop';
     status('Preparing sound…');
     const md=navigator.mediaDevices;
-    const explicit=location.hash==='#headphones';
+    loading(s);
+    const explicit=!phone&&location.hash==='#headphones';
     const pick=explicit&&!ctx.setSinkId&&md?.selectAudioOutput&&typeof Audio.prototype.setSinkId==='function';
     if(explicit&&!ctx.setSinkId&&!pick){
       stop('Choose headphones in Sound settings, then use the main practice page.');
       return;
     }
     const resume=ctx.resume();
+    // If the audio clock freezes during a device change, recover once.
+    // A direct media player can advance independently of the Web Audio clock.
+    let last=ctx.currentTime,stall=0,prior;
+    s.health=setInterval(()=>{
+      if(s.waiting||!s.ready){stall=0;return}
+      if(phone&&s.headphones&&s.stream&&callRoute(ctx,[]))
+        listenOnly(s,'Call audio detected. Mic off to restore music.',false);
+      const engine=s.direct||s.source;
+      const now=s.direct?s.direct.time:ctx.currentTime;
+      stall=engine===prior&&now===last?stall+1:0;
+      prior=engine;last=now;
+      if(stall===2&&!s.direct)ctx.resume().catch(()=>{});
+      if(stall>=8){
+        if(s.direct){s.noDirect=true;switchGuide(s)}
+        else stop('Playback paused. Tap Start to reconnect.');
+      }
+    },1000);
     navigator.wakeLock?.request('screen').then(w=>{if(active===s)s.wake=w;else w.release()}).catch(()=>{});
+    if(phone){
+      s.headphones=route.headphones;
+      s.ready=true;s.waiting=true;
+      // No enumeration, permission check or decoder before the play gesture.
+      switchGuide(s);frame(s);
+      resume.catch(()=>{if(active===s&&!s.direct)stop('Audio paused. Tap Start.')});
+      if(route.capture)connect(s);
+      else status('');
+      return;
+    }
     let lastOutput;
     try{lastOutput=localStorage.getItem('svara.output')}catch{}
     const selecting=pick?md.selectAudioOutput(lastOutput?{deviceId:lastOutput}:{}):null;

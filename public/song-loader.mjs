@@ -24,6 +24,7 @@ export class SongLoader {
       bytes=await res.arrayBuffer();
     }catch{
       if(signal.aborted)return null;
+      if(!legacy)return this.decode(duration,signal,true);
       throw Error('Song unavailable. Check your connection and tap Start.');
     }
     if(signal.aborted)return null;

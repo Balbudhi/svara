@@ -1,5 +1,5 @@
-import {cents} from './music.mjs?v=11';
-import {detect} from './pitch.mjs';
+import {cents} from './music.mjs?v=12';
+import {detect} from './pitch.mjs?v=12';
 
 // The analyser buffer ends at this redraw. Read actual windows from the last
 // 200 ms, never join across missing audio or sample the previous exercise.
@@ -199,8 +199,26 @@ export function draw(canvas,plan,time,history,running){
     prev={xx,yy,t:pt.t,v:pt.value};
   }
   c.globalAlpha=1;
+  // Let the last visible estimate fade through a single bad frame.
+  // Keep the gap, remove the match ring immediately and never score it.
+  if(!prev&&last?.value===null){
+    const prior=history.findLast(pt=>pt.value!==null);
+    if(prior&&time-prior.t<.115){
+      c.globalAlpha=Math.max(0,1-(time-prior.t)/.115);
+      dot(x(prior.t),Math.min(height-5,Math.max(5,y(prior.value))),4,voice);
+      c.globalAlpha=1;
+    }
+  }
   if(prev&&time-prev.t<.1){
     const pt=history.at(-1);
+    // A single isolated octave estimate should not fling the cursor to
+    // the canvas edge. Confirm the jump on the next frame. The raw point
+    // has already broken the stability window, even if it was transient.
+    const prior=history.at(-2);
+    if(prior?.value!=null&&pt.t-prior.t<.05&&Math.abs(pt.raw-prior.raw)>900){
+      dot(x(prior.t),Math.min(height-5,Math.max(5,y(prior.value))),4,voice);
+      return;
+    }
     if(pt.locked){
       dot(prev.xx,prev.yy,12,match);
       dot(prev.xx,prev.yy,9.5,color('bg'));

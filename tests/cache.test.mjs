@@ -31,3 +31,18 @@ test('the offline shell covers all imports, caches guides on demand and never ca
  for(let i=0;i<2;i++){event('https://svara.eeshan.xyz/ram.m4a?v=11');assert.equal(await job,response)}
  assert.equal(calls,1);
 });
+
+test('audio is delivered while an offline cache write is still pending',async()=>{
+  let handle,response,done,release;
+  const disk=new Promise(resolve=>release=resolve);
+  const self={location:{origin:'https://svara.eeshan.xyz'},addEventListener:(name,fn)=>{if(name==='fetch')handle=fn}};
+  const caches={open:async()=>({match:async()=>null,put:()=>disk})};
+  const audio={status:200,clone:()=>audio};
+  runInNewContext(readFileSync(new URL('../public/sw.js',import.meta.url),'utf8'),{self,caches,URL,fetch:async()=>audio});
+  handle({request:{url:self.location.origin+'/ram.m4a?v=11',method:'GET',headers:{has:()=>false}},
+    respondWith:value=>response=value,waitUntil:value=>done=value});
+  const early=await Promise.race([response,new Promise(resolve=>setImmediate(()=>resolve(null)))]);
+  release();
+  await done;
+  assert.equal(early,audio);
+});

@@ -250,3 +250,9 @@ canvas.song { top: 5.25rem; height: calc(100% - 5.25rem) }
   #notes.options.turn { display: grid; grid-template-columns: repeat(3, 1fr); font-size: 1.16rem }
   #notes.options.turn button { min-height: 44px; width: max-content; padding: 0 15px; justify-self: center }
 }
+#sound { gap: clamp(10px, 4vw, 24px); flex-wrap: wrap; row-gap: 0 }
+#sound button { color: var(--muted); text-decoration: none }
+#sound [aria-pressed=true] { color: var(--ink); text-decoration: underline; text-underline-offset: .35em }
+@media (max-height: 540px) {
+  footer:has(#sound) { flex-wrap: wrap; row-gap: 0 }
+}
